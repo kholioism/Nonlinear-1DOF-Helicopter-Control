@@ -1,0 +1,4 @@
+pyserial>=3.5
+pyyaml>=5.4
+# optional, for tools/plot_log.py
+# matplotlib

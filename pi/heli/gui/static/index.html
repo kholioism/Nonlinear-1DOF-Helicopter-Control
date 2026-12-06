@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>1-DOF Helicopter</title>
+<style>
+  :root {
+    --bg: #0f1216; --panel: #171b21; --line: #262c35; --text: #d8dde4; --dim: #808a97;
+    --accent: #4fb3ff; --ok: #3ecf8e; --warn: #f5b942; --bad: #ff5c5c; --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.4 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+  header { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; padding: 10px 16px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--bg); z-index: 5; }
+  header h1 { font-size: 15px; margin: 0 8px 0 0; font-weight: 600; letter-spacing: .02em; }
+  .pill { padding: 3px 10px; border-radius: 999px; font: 600 12px var(--mono); background: var(--line); }
+  .pill.DISARMED { background: #2a3039; color: var(--dim); }
+  .pill.ARMING { background: #4a3b12; color: var(--warn); }
+  .pill.ARMED { background: #4a3b12; color: var(--warn); }
+  .pill.RUNNING { background: #123d2b; color: var(--ok); }
+  .pill.FAULT { background: #4a1616; color: var(--bad); }
+  .stat { font: 12px var(--mono); color: var(--dim); }
+  .stat b { color: var(--text); font-weight: 500; }
+  .tag { font: 600 11px var(--mono); color: #0f1216; background: var(--warn); padding: 2px 6px; border-radius: 4px; }
+  main { display: grid; grid-template-columns: 340px 1fr; gap: 14px; padding: 14px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } .plots { order: -1; } }
+  .col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
+  section h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--dim); margin: 0 0 10px; font-weight: 600; }
+  button { font: 600 13px system-ui, sans-serif; color: var(--text); background: #232933; border: 1px solid #323a46; border-radius: 7px; padding: 8px 10px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button:disabled { opacity: .35; cursor: default; border-color: #323a46; }
+  .btns { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+  .kill { width: 100%; margin-top: 8px; background: #5a1a1a; border-color: #8a2a2a; color: #ffdede; padding: 11px; font-size: 14px; }
+  .kill:hover { border-color: var(--bad); }
+  .go { background: #15442f; border-color: #1f6b49; }
+  .row { display: grid; grid-template-columns: 110px 1fr 74px; gap: 8px; align-items: center; margin: 6px 0; }
+  .row label { color: var(--dim); font-size: 12px; font-family: var(--mono); }
+  input[type=number], select, input[type=text] { width: 100%; background: #0f1216; color: var(--text); border: 1px solid #323a46; border-radius: 6px; padding: 5px 6px; font: 13px var(--mono); }
+  input[type=range] { width: 100%; accent-color: var(--accent); }
+  .help { color: var(--dim); font-size: 11px; margin: -2px 0 6px 118px; }
+  .msgs { font: 11.5px/1.5 var(--mono); color: var(--dim); max-height: 190px; overflow-y: auto; white-space: pre-wrap; }
+  .msgs .f { color: var(--bad); }
+  .plot { position: relative; height: 210px; }
+  .plot canvas { width: 100%; height: 100%; display: block; }
+  .kv { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; font: 12px var(--mono); }
+  .kv span:nth-child(odd) { color: var(--dim); }
+  .inline { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  a { color: var(--accent); }
+  .fault { color: var(--bad); font: 12px var(--mono); margin-top: 6px; min-height: 1em; }
+  .live { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--bad); margin-right: 6px; }
+  .live.on { background: var(--ok); }
+  #mkill { display: none; }
+  @media (max-width: 900px) {
+    #mkill { display: block; width: auto; position: fixed; left: 12px; right: 12px; bottom: 12px; z-index: 10; margin: 0; box-shadow: 0 6px 24px #000a; }
+    body { padding-bottom: 70px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1><span id="live" class="live"></span>1-DOF Helicopter</h1>
+  <span id="state" class="pill">—</span>
+  <span id="simtag" class="tag" hidden>SIM</span>
+  <span class="stat">ctrl <b id="h_ctrl">—</b></span>
+  <span class="stat">θ <b id="h_theta">—</b>°</span>
+  <span class="stat">rate <b id="h_rate">—</b> Hz</span>
+  <span class="stat">dt max <b id="h_dtmax">—</b> ms</span>
+  <span class="stat">rtt <b id="h_rtt">—</b> ms</span>
+  <span class="stat">crc err <b id="h_crc">—</b></span>
+  <span class="stat" id="h_log"></span>
+</header>
+
+<button id="mkill" class="kill">DISARM</button>
+<main>
+  <div class="col">
+    <section>
+      <h2>Operate</h2>
+      <div class="btns">
+        <button id="b_arm">Arm</button>
+        <button id="b_start" class="go">Start</button>
+        <button id="b_stop">Stop</button>
+        <button id="b_reset">Reset</button>
+      </div>
+      <button id="b_kill" class="kill">DISARM  (space)</button>
+      <div class="fault" id="faultmsg"></div>
+    </section>
+
+    <section>
+      <h2>Controller</h2>
+      <div class="row"><label>active</label><select id="ctrlsel"></select><span></span></div>
+      <div id="gains"></div>
+      <div class="inline" style="margin-top:8px">
+        <button id="b_apply">Apply gains</button>
+        <button id="b_save" title="write gains + calibration to config/local.yaml">Save to config</button>
+      </div>
+    </section>
+
+    <section>
+      <h2>Reference</h2>
+      <div class="row"><label>setpoint °</label><input id="r_deg" type="range" min="-45" max="40" step="0.5"><input id="r_degn" type="number" step="0.5"></div>
+      <div class="row"><label>profile</label><select id="r_mode"><option>const</option><option>square</option><option>sine</option></select><span></span></div>
+      <div class="row"><label>amplitude °</label><input id="r_amp" type="number" step="0.5" value="5"><span></span></div>
+      <div class="row"><label>period s</label><input id="r_per" type="number" step="0.5" value="8"><span></span></div>
+      <div class="row"><label>prefilter ω</label><input id="r_bw" type="number" step="0.1" value="2"><span class="stat">rad/s</span></div>
+      <button id="b_ref">Apply reference</button>
+    </section>
+
+    <section id="simsec" hidden>
+      <h2>Simulation</h2>
+      <div class="row"><label>disturb N·m</label><input id="dist" type="range" min="-0.3" max="0.3" step="0.01" value="0"><span id="distv" class="stat">0.00</span></div>
+    </section>
+
+    <section>
+      <h2>Calibration &amp; sensors</h2>
+      <div class="kv" id="sens"></div>
+      <div class="inline" style="margin-top:8px">
+        <button id="b_zero" title="hold arm horizontal, disarmed">Zero pot</button>
+        <button id="b_gyro" title="rig still, disarmed">Gyro bias</button>
+      </div>
+    </section>
+
+    <section>
+      <h2>Logging</h2>
+      <div class="inline">
+        <button id="b_rec">Record</button><button id="b_recstop">Stop rec</button>
+        <span class="stat">runs auto-log while RUNNING</span>
+      </div>
+      <div id="logs" class="msgs" style="margin-top:8px"></div>
+    </section>
+
+    <section>
+      <h2>Messages</h2>
+      <div id="msgs" class="msgs"></div>
+    </section>
+  </div>
+
+  <div class="col plots">
+    <section>
+      <h2 class="inline" style="justify-content:space-between">Live <span>
+        window <select id="win" style="width:auto"><option>5</option><option selected>15</option><option>30</option><option>60</option></select> s
+        <button id="b_pause" style="padding:3px 8px">Pause</button></span></h2>
+      <div class="plot"><canvas id="p_theta"></canvas></div>
+    </section>
+    <section><div class="plot"><canvas id="p_u"></canvas></div></section>
+    <section><div class="plot"><canvas id="p_s"></canvas></div></section>
+    <section><div class="plot"><canvas id="p_w"></canvas></div></section>
+  </div>
+</main>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const post = c => fetch("/api/cmd", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(c)});
+
+// ---------------------------------------------------------------- strip chart
+class Strip {
+  constructor(canvas, title, series) { this.c = canvas; this.title = title; this.series = series; }
+  draw(buf, win) {
+    const c = this.c, dpr = window.devicePixelRatio || 1;
+    const W = c.clientWidth, H = c.clientHeight;
+    if (c.width !== W * dpr) { c.width = W * dpr; c.height = H * dpr; }
+    const g = c.getContext("2d");
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, W, H);
+    const L = 46, R = 8, T = 22, B = 20, pw = W - L - R, ph = H - T - B;
+    const n = buf.t.length;
+    g.font = "11px ui-monospace, Menlo, monospace";
+    g.fillStyle = "#808a97"; g.fillText(this.title, L, 13);
+    if (!n) return;
+    const tEnd = buf.t[n - 1], tStart = tEnd - win;
+    let i0 = n - 1; while (i0 > 0 && buf.t[i0 - 1] >= tStart) i0--;
+    let lo = Infinity, hi = -Infinity;
+    for (const s of this.series) for (let i = i0; i < n; i++) { const v = buf[s.k][i]; if (v != null) { if (v < lo) lo = v; if (v > hi) hi = v; } }
+    if (!isFinite(lo)) { lo = -1; hi = 1; }
+    if (hi - lo < 1e-6) { lo -= 0.5; hi += 0.5; }
+    const pad = (hi - lo) * 0.08; lo -= pad; hi += pad;
+    const X = t => L + (t - tStart) / win * pw, Y = v => T + (hi - v) / (hi - lo) * ph;
+    // grid
+    g.strokeStyle = "#232933"; g.lineWidth = 1; g.fillStyle = "#808a97";
+    const step = niceStep((hi - lo) / 4);
+    for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) {
+      const y = Y(v); g.beginPath(); g.moveTo(L, y); g.lineTo(L + pw, y); g.stroke();
+      g.fillText(fmt(v, step), 2, y + 4);
+    }
+    const ts = niceStep(win / 5);
+    for (let t = Math.ceil(tStart / ts) * ts; t <= tEnd; t += ts) {
+      const x = X(t); g.beginPath(); g.moveTo(x, T); g.lineTo(x, T + ph); g.stroke();
+      g.fillText(t.toFixed(ts < 1 ? 1 : 0) + "s", x - 10, H - 5);
+    }
+    // series
+    let lx = L + 8 + g.measureText(this.title).width + 14;
+    for (const s of this.series) {
+      g.strokeStyle = s.c; g.lineWidth = s.w || 1.6; g.setLineDash(s.dash || []);
+      g.beginPath(); let pen = false;
+      for (let i = i0; i < n; i++) {
+        const v = buf[s.k][i]; if (v == null) { pen = false; continue; }
+        const x = X(buf.t[i]), y = Y(v);
+        if (pen) g.lineTo(x, y); else { g.moveTo(x, y); pen = true; }
+      }
+      g.stroke(); g.setLineDash([]);
+      g.fillStyle = s.c; g.fillRect(lx, 6, 10, 3); g.fillStyle = "#d8dde4";
+      g.fillText(s.label, lx + 14, 13); lx += 22 + g.measureText(s.label).width;
+    }
+  }
+}
+function niceStep(x) { const p = Math.pow(10, Math.floor(Math.log10(x))); const m = x / p; return (m < 1.5 ? 1 : m < 3.5 ? 2 : m < 7.5 ? 5 : 10) * p; }
+function fmt(v, step) { const d = Math.max(0, -Math.floor(Math.log10(step))); return v.toFixed(Math.min(d, 3)); }
+
+const KEYS = ["t", "theta", "theta_pot", "r", "u", "x3", "s", "u_eq", "u_sw", "omega", "rd"];
+const buf = Object.fromEntries(KEYS.map(k => [k, []]));
+const MAX = 3600;
+const plots = [
+  new Strip($("p_theta"), "angle °", [{k: "theta_pot", c: "#566170", label: "pot", w: 1}, {k: "r", c: "#f5b942", label: "ref", dash: [5, 4]}, {k: "theta", c: "#4fb3ff", label: "θ est"}]),
+  new Strip($("p_u"), "command", [{k: "u", c: "#3ecf8e", label: "u"}, {k: "x3", c: "#c58cff", label: "x3 est", dash: [4, 3]}]),
+  new Strip($("p_s"), "SMC", [{k: "s", c: "#ff8a5c", label: "s"}, {k: "u_eq", c: "#4fb3ff", label: "u_eq", w: 1}, {k: "u_sw", c: "#c58cff", label: "u_sw", w: 1}]),
+  new Strip($("p_w"), "rate °/s", [{k: "omega", c: "#4fb3ff", label: "ω gyro"}, {k: "rd", c: "#f5b942", label: "r'", dash: [5, 4]}]),
+];
+let paused = false, dirty = false;
+function push(samples) {
+  for (const s of samples) for (const k of KEYS) { buf[k].push(s[k] ?? null); if (buf[k].length > MAX) buf[k].shift(); }
+  if (samples.length) { dirty = true; $("h_theta").textContent = (samples[samples.length - 1].theta ?? 0).toFixed(2); }
+}
+function frame() {
+  if (dirty && !paused) { const w = +$("win").value; plots.forEach(p => p.draw(buf, w)); dirty = false; }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+window.addEventListener("resize", () => { dirty = true; });
+
+// ---------------------------------------------------------------- status -> UI
+let status = {}, gainsBuiltFor = null, refInit = false;
+function setStatus(s) {
+  status = s;
+  const st = s.state;
+  $("state").textContent = st; $("state").className = "pill " + st;
+  $("simtag").hidden = !s.sim; $("simsec").hidden = !s.sim;
+  $("h_ctrl").textContent = s.ctrl;
+  $("h_rate").textContent = s.rate_hz?.toFixed(1); $("h_dtmax").textContent = s.dt_max_ms?.toFixed(1);
+  $("h_rtt").textContent = s.rtt_ms == null ? "—" : s.rtt_ms.toFixed(2);
+  $("h_crc").textContent = s.crc_errors + (s.dropped ? ` / drop ${s.dropped}` : "");
+  $("h_log").innerHTML = s.logging ? `● rec <b>${s.logging}</b>` : "";
+  $("h_log").style.color = s.logging ? "#ff5c5c" : "";
+  $("faultmsg").textContent = s.fault || "";
+  $("b_arm").disabled = st !== "DISARMED" || !s.bias_ready;
+  $("b_start").disabled = st !== "ARMED";
+  $("b_stop").disabled = st !== "RUNNING";
+  $("b_reset").disabled = st !== "FAULT";
+  $("ctrlsel").disabled = st === "RUNNING";
+  $("b_zero").disabled = $("b_gyro").disabled = st === "RUNNING";
+  const sel = $("ctrlsel");
+  if (sel.options.length !== Object.keys(s.controllers).length) {
+    sel.innerHTML = Object.keys(s.controllers).map(n => `<option>${n}</option>`).join("");
+  }
+  if (document.activeElement !== sel) sel.value = s.ctrl;
+  if (gainsBuiltFor !== s.ctrl) buildGains(s.ctrl);
+  $("sens").innerHTML = [
+    ["pot raw", s.pot_raw], ["pot zero", s.pot_zero], ["gyro bias", s.bias_ready ? s.gyro_bias?.toFixed(1) + " LSB" : "calibrating…"],
+    ["IMU", s.imu_ok ? "ok" : "NOT detected"], ["compute", s.compute_ms?.toFixed(3) + " ms"],
+    ["model", Object.entries(s.model).map(([k, v]) => `${k}=${v}`).join(" ")]
+  ].map(([k, v]) => `<span>${k}</span><span>${v}</span>`).join("");
+  $("msgs").innerHTML = (s.messages || []).slice().reverse().map(m => `<div class="${m.includes("FAULT") ? "f" : ""}">${esc(m)}</div>`).join("");
+  if (!refInit && s.ref) {
+    refInit = true;
+    $("r_deg").value = $("r_degn").value = s.ref.deg.toFixed(1);
+    $("r_mode").value = s.ref.mode; $("r_amp").value = s.ref.amp_deg.toFixed(1);
+    $("r_per").value = s.ref.period_s; $("r_bw").value = s.ref.bandwidth;
+  }
+}
+function esc(t) { return t.replace(/[&<>]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;"}[c])); }
+
+function buildGains(name) {
+  gainsBuiltFor = name;
+  const c = status.controllers[name], box = $("gains");
+  box.innerHTML = "";
+  for (const [k, sc] of Object.entries(c.schema)) {
+    const v = c.gains[k];
+    const row = document.createElement("div");
+    if (typeof sc.default === "boolean") {
+      row.innerHTML = `<div class="row"><label>${k}</label><input type="checkbox" data-k="${k}" ${v ? "checked" : ""}><span></span></div>`;
+    } else {
+      row.innerHTML = `<div class="row"><label>${k}</label><input type="range" min="${sc.min}" max="${sc.max}" step="${sc.step}" value="${v}" data-r="${k}">
+        <input type="number" min="${sc.min}" max="${sc.max}" step="${sc.step}" value="${v}" data-k="${k}"></div><div class="help">${esc(sc.help)}</div>`;
+    }
+    box.appendChild(row);
+  }
+  box.querySelectorAll("input[data-r]").forEach(r => {
+    const num = box.querySelector(`input[data-k="${r.dataset.r}"]`);
+    r.addEventListener("input", () => { num.value = r.value; if (name === "manual") sendGains(); });
+    num.addEventListener("change", () => { r.value = num.value; });
+  });
+}
+function sendGains() {
+  const params = {};
+  $("gains").querySelectorAll("input[data-k]").forEach(i => { params[i.dataset.k] = i.type === "checkbox" ? i.checked : +i.value; });
+  post({cmd: "set_params", name: gainsBuiltFor, params});
+}
+
+// ---------------------------------------------------------------- wiring
+$("b_arm").onclick = () => post({cmd: "arm"});
+$("b_start").onclick = () => post({cmd: "start"});
+$("b_stop").onclick = () => post({cmd: "stop"});
+$("b_reset").onclick = () => post({cmd: "reset"});
+$("b_kill").onclick = $("mkill").onclick = () => post({cmd: "disarm"});
+document.addEventListener("keydown", e => { if (e.code === "Space" && e.target.tagName !== "INPUT") { e.preventDefault(); post({cmd: "disarm"}); } });
+$("ctrlsel").onchange = e => { post({cmd: "select", name: e.target.value}); buildGains(e.target.value); };
+$("b_apply").onclick = sendGains;
+$("b_save").onclick = () => { sendGains(); post({cmd: "save_config"}); };
+$("r_deg").oninput = () => { $("r_degn").value = $("r_deg").value; };
+$("r_deg").onchange = () => post({cmd: "ref", deg: +$("r_deg").value});
+$("r_degn").onchange = () => { $("r_deg").value = $("r_degn").value; post({cmd: "ref", deg: +$("r_degn").value}); };
+$("b_ref").onclick = () => post({cmd: "ref", deg: +$("r_degn").value, mode: $("r_mode").value, amp_deg: +$("r_amp").value, period_s: +$("r_per").value, bandwidth: +$("r_bw").value});
+$("dist").oninput = () => { $("distv").textContent = (+$("dist").value).toFixed(2); post({cmd: "disturb", nm: +$("dist").value}); };
+$("b_zero").onclick = () => post({cmd: "zero_pot"});
+$("b_gyro").onclick = () => post({cmd: "cal_gyro"});
+$("b_rec").onclick = () => post({cmd: "log_start", note: prompt("Note for this log (optional)") || ""});
+$("b_recstop").onclick = () => { post({cmd: "log_stop"}); setTimeout(loadLogs, 400); };
+$("b_pause").onclick = () => { paused = !paused; $("b_pause").textContent = paused ? "Resume" : "Pause"; dirty = true; };
+$("win").onchange = () => { dirty = true; };
+async function loadLogs() {
+  const files = await (await fetch("/api/logs")).json();
+  $("logs").innerHTML = files.length ? files.map(f => `<div><a href="/logs/${encodeURIComponent(f)}">${f}</a></div>`).join("") : "no logs yet";
+}
+loadLogs(); setInterval(loadLogs, 5000);
+
+// ---------------------------------------------------------------- stream
+function connect() {
+  const es = new EventSource("/events");
+  es.onopen = () => $("live").classList.add("on");
+  es.onmessage = e => { const m = JSON.parse(e.data); push(m.samples); if (m.status && m.status.state) setStatus(m.status); };
+  es.onerror = () => { $("live").classList.remove("on"); };
+}
+fetch("/api/status").then(r => r.json()).then(s => { if (s.state) setStatus(s); });
+connect();
+</script>
+</body>
+</html>

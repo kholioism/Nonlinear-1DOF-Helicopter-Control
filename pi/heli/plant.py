@@ -1,0 +1,189 @@
+"""Plant back-ends with one interface, so the control stack can't tell them apart.
+
+    read_state(timeout) -> StatePacket | None    (blocks until the next tick)
+    send_command(CommandPacket)
+    close()
+
+SerialPlant talks to the STM32.  SimPlant emulates the STM32 firmware (arming, watchdog,
+raw sensor units, noise, quantisation) on top of the nonlinear model, so the whole pipeline
+- calibration, estimator, controller, supervisor, GUI - runs unchanged without hardware.
+"""
+from __future__ import annotations
+
+import collections
+import math
+import random
+import time
+
+from . import protocol as P
+
+
+class SerialPlant:
+    def __init__(self, port: str, baud: int):
+        import serial  # pyserial; imported here so --sim works without it
+        self.ser = serial.Serial(port, baud, timeout=0.002)
+        self.ser.reset_input_buffer()
+        self.reader = P.FrameReader()
+        self.pending: collections.deque = collections.deque()
+        self.dropped = 0  # state packets skipped because we fell behind
+
+    @property
+    def crc_errors(self) -> int:
+        return self.reader.errors
+
+    def read_state(self, timeout: float):
+        deadline = time.monotonic() + timeout
+        while True:
+            n = self.ser.in_waiting
+            chunk = self.ser.read(n if n else 1)
+            for pkt in self.reader.feed(chunk):
+                if isinstance(pkt, P.StatePacket):
+                    self.pending.append(pkt)
+            if self.pending and self.ser.in_waiting == 0:
+                # use the newest sample; older ones are stale for control
+                while len(self.pending) > 1:
+                    self.pending.popleft()
+                    self.dropped += 1
+                return self.pending.popleft()
+            if time.monotonic() > deadline:
+                return None
+
+    def send_command(self, cmd: P.CommandPacket) -> None:
+        self.ser.write(P.encode_frame(cmd.pack()))
+
+    def close(self) -> None:
+        try:
+            self.ser.close()
+        except Exception:
+            pass
+
+
+class SimPlant:
+    """Nonlinear 1-DOF helicopter + emulated STM32 firmware."""
+
+    WATCHDOG_TICKS = 20  # 100 ms at 200 Hz, same as firmware
+
+    def __init__(self, cfg: dict, realtime: bool | None = None, seed: int = 1):
+        s = cfg["sim"]
+        m = cfg["model"]
+        mm = s.get("mismatch", {})
+        self.p = {k: m[k] * mm.get(k, 1.0) for k in ("L", "J", "Mg", "b", "Fmax", "tau_m")}
+        self.dt = 1.0 / s["rate_hz"]
+        self.realtime = s["realtime"] if realtime is None else realtime
+        self.rng = random.Random(seed)
+        self.cfg = cfg
+        self.esc = cfg["esc"]
+        self.pot = cfg["sensors"]["pot"]
+        self.imu = cfg["sensors"]["imu"]
+        self.stop_min = math.radians(s["stop_min_deg"])
+        self.stop_max = math.radians(s["stop_max_deg"])
+        # physical state
+        self.th = math.radians(s["theta0_deg"])
+        self.w = 0.0
+        self.q = 0.0
+        # emulated firmware state
+        self.t_us = 0
+        self.seq = 0
+        self.esc_us = self.esc["us_off"]
+        self.armed = False
+        self.arming_ticks = 0
+        self.arm_ticks_needed = int(s["arm_time_s"] / self.dt)
+        self.fault_wd = False
+        self.ticks_since_cmd = 0
+        self.last_cmd_seq = 0
+        self.gyro_bias = s["gyro_bias_lsb"]
+        self._next_wall = time.monotonic()
+        self.crc_errors = 0
+        self.dropped = 0
+        self.disturbance = 0.0  # N m, can be poked from the GUI for robustness tests
+
+    # --- what the ESC does to a pulse width -> commanded normalised speed
+    def _us_to_u(self, us: int) -> float:
+        e = self.esc
+        if us <= e["us_min"]:
+            return 0.0
+        return min(1.0, (us - e["us_min"]) / (e["us_max"] - e["us_min"]))
+
+    def _deriv(self, th, w, q, u):
+        p = self.p
+        dth = w
+        dw = (p["L"] * p["Fmax"] * q * q - p["Mg"] * math.cos(th) - p["b"] * w + self.disturbance) / p["J"]
+        dq = (u - q) / p["tau_m"]
+        return dth, dw, dq
+
+    def _physics(self, u: float) -> None:
+        n = 4
+        h = self.dt / n
+        for _ in range(n):  # RK4
+            th, w, q = self.th, self.w, self.q
+            k1 = self._deriv(th, w, q, u)
+            k2 = self._deriv(th + h / 2 * k1[0], w + h / 2 * k1[1], q + h / 2 * k1[2], u)
+            k3 = self._deriv(th + h / 2 * k2[0], w + h / 2 * k2[1], q + h / 2 * k2[2], u)
+            k4 = self._deriv(th + h * k3[0], w + h * k3[1], q + h * k3[2], u)
+            self.th += h / 6 * (k1[0] + 2 * k2[0] + 2 * k3[0] + k4[0])
+            self.w += h / 6 * (k1[1] + 2 * k2[1] + 2 * k3[1] + k4[1])
+            self.q += h / 6 * (k1[2] + 2 * k2[2] + 2 * k3[2] + k4[2])
+            # mechanical stops (inelastic)
+            if self.th <= self.stop_min and self.w < 0:
+                self.th, self.w = self.stop_min, 0.0
+            if self.th >= self.stop_max and self.w > 0:
+                self.th, self.w = self.stop_max, 0.0
+
+    def read_state(self, timeout: float):
+        if self.realtime:
+            self._next_wall += self.dt
+            delay = self._next_wall - time.monotonic()
+            if delay > 0:
+                time.sleep(delay)
+            else:
+                self._next_wall = time.monotonic()
+        # firmware: watchdog
+        self.ticks_since_cmd += 1
+        if self.armed and self.ticks_since_cmd > self.WATCHDOG_TICKS:
+            self.fault_wd, self.armed, self.esc_us = True, False, self.esc["us_off"]
+        # actuator + physics over one tick
+        self._physics(self._us_to_u(self.esc_us) if self.armed else 0.0)
+        self.t_us = (self.t_us + int(self.dt * 1e6)) & 0xFFFFFFFF
+        self.seq = (self.seq + 1) & 0xFFFF
+        # sensors in raw units (inverse of the calibration in sensors.py)
+        deg = math.degrees(self.th)
+        pot = self.pot["raw_zero"] + self.pot["sign"] * deg / self.pot["deg_per_count"]
+        pot = int(round(pot + self.rng.gauss(0, self.cfg["sim"]["pot_noise_counts"])))
+        pot = max(0, min(65520, pot))
+        gyro = [0, 0, 0]
+        g = self.imu["sign"] * math.degrees(self.w) * self.imu["lsb_per_dps"] + self.gyro_bias
+        gyro[self.imu["axis"]] = int(round(g + self.rng.gauss(0, self.cfg["sim"]["gyro_noise_lsb"])))
+        for i in range(3):
+            if i != self.imu["axis"]:
+                gyro[i] = int(self.rng.gauss(0, self.cfg["sim"]["gyro_noise_lsb"]))
+        gyro = [max(-32768, min(32767, v)) for v in gyro]
+        accel = (0, int(8192 * math.sin(self.th)), int(8192 * math.cos(self.th)))
+        flags = P.SF_IMU_OK
+        if self.armed:
+            flags |= P.SF_ARMED
+        if self.arming_ticks:
+            flags |= P.SF_ARMING
+        if self.fault_wd:
+            flags |= P.SF_WATCHDOG
+        return P.StatePacket(self.seq, self.t_us, pot, tuple(gyro), accel, self.esc_us, flags,
+                             self.last_cmd_seq)
+
+    def send_command(self, cmd: P.CommandPacket) -> None:
+        # firmware command handling (mirrors firmware/src/main.cpp)
+        self.ticks_since_cmd = 0
+        self.last_cmd_seq = cmd.seq
+        if cmd.flags & P.CF_CLEAR_FAULT:
+            self.fault_wd = False
+        if not (cmd.flags & P.CF_ARM) or self.fault_wd:
+            self.armed, self.arming_ticks, self.esc_us = False, 0, self.esc["us_off"]
+            return
+        if not self.armed:
+            self.arming_ticks += 1
+            self.esc_us = self.esc["us_off"]
+            if self.arming_ticks >= self.arm_ticks_needed:
+                self.armed, self.arming_ticks = True, 0
+            return
+        self.esc_us = max(self.esc["us_off"], min(2000, cmd.esc_us))
+
+    def close(self) -> None:
+        pass

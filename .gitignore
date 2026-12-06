@@ -1,0 +1,4 @@
+logs/
+__pycache__/
+.pio/
+config/local.yaml

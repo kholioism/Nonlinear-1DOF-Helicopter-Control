@@ -1,0 +1,74 @@
+"""Sliding-mode angle controller - implements the derivation in
+"Advanced Project Closed Loop SMC" (relative degree 3, input-output linearised form).
+
+    e  = theta - r
+    s  = e'' + 2 lam e' + lam^2 e                       (s = (d/dt + lam)^2 e)
+    a  = x2' = (L Fmax x3^2 - Mg cos x1 - b x2) / J     (model angular acceleration)
+    s' = F(x) + G(x) u
+    F  = -2 L Fmax x3^2/(tau J) + Mg sin(x1) x2/J - b a/J + 2 lam (a - r'') + lam^2 (x2 - r') - r'''
+    G  =  2 L Fmax x3 / (tau J)
+    u  = -F/G - (k/G) sat(s/phi),   0 <= u <= 1
+
+With a constant setpoint (r' = r'' = r''' = 0) this is exactly the law in the report.
+NOTE: page 10 of the report writes u = +F/G - ...; from s' = F + G u = -k sgn(s) the first
+term must be -F/G (page 9 has it right). This code uses -F/G.
+
+Practical additions (all tunable; with ki = 0 and phi = 0 you get exactly the report's law):
+  ki     : optional integral term in the surface, s = e'' + 2 lam e' + lam^2 e + ki int(e).
+           The law uses the MODEL acceleration a(x) for e'', so any thrust/inertia error shows up
+           as a constant bias in s and a steady-state angle offset. The integral removes it.
+           Stable surface needs ki < 2 lam^3 (Routh). Adds ki*e to F.
+  phi    : boundary layer, sat(s/phi) instead of sgn(s) -> no chattering on the ESC
+  x3_min : G -> 0 as x3 -> 0 (loss of controllability, see report p.5); G uses max(x3, x3_min)
+"""
+from __future__ import annotations
+
+import math
+
+from .base import Controller, ControllerInput, Reference
+
+
+def _sat(v: float) -> float:
+    return max(-1.0, min(1.0, v))
+
+
+class SMC(Controller):
+    NAME = "smc"
+    PARAMS = {
+        "lam": (3.0, 0.2, 20.0, 0.1, "surface pole: e decays like (1 + lam t) e^-lam t on s = 0"),
+        "k": (40.0, 0.0, 500.0, 0.5, "switching gain, must exceed model-error bound of s'"),
+        "phi": (4.0, 0.0, 100.0, 0.1, "boundary layer width on s (0 = pure sign, chatters)"),
+        "ki": (8.0, 0.0, 200.0, 0.1, "integral term in s (0 = report's surface), keep < 2 lam^3"),
+        "x3_min": (0.25, 0.05, 0.9, 0.01, "clamp of motor-speed estimate inside G(x)"),
+    }
+
+    def __init__(self, model, gains=None):
+        super().__init__(model, gains)
+        self.z = 0.0  # integral of e
+
+    def reset(self):
+        self.z = 0.0
+
+    def update(self, x: ControllerInput, ref: Reference, dt: float):
+        m, g = self.m, self.g
+        L, Fm, J, Mg, b, tau = m["L"], m["Fmax"], m["J"], m["Mg"], m["b"], m["tau_m"]
+        lam, k, phi = g["lam"], g["k"], g["phi"]
+        th, w, x3 = x.theta, x.omega, x.x3
+
+        a = (L * Fm * x3 * x3 - Mg * math.cos(th) - b * w) / J
+        e, ed, edd = th - ref.r, w - ref.rd, a - ref.rdd
+        ki = min(g["ki"], 1.9 * lam ** 3)
+        s = edd + 2 * lam * ed + lam * lam * e + ki * self.z
+
+        F = (-2 * L * Fm * x3 * x3 / (tau * J) + Mg * math.sin(th) * w / J - b * a / J
+             + 2 * lam * (a - ref.rdd) + lam * lam * (w - ref.rd) - ref.rddd + ki * e)
+        G = 2 * L * Fm * max(x3, g["x3_min"]) / (tau * J)
+        sw = _sat(s / phi) if phi > 0 else (1.0 if s > 0 else -1.0 if s < 0 else 0.0)
+        u_eq = -F / G
+        u_sw = -k * sw / G
+        u_raw = u_eq + u_sw
+        u = max(0.0, min(1.0, u_raw))
+        # anti-windup: stop integrating while saturated (e < 0 means arm too low -> wants more u)
+        if not ((u_raw >= 1.0 and e < 0) or (u_raw <= 0.0 and e > 0)):
+            self.z += e * dt
+        return u, {"s": s, "u_eq": u_eq, "u_sw": u_sw, "e": e}

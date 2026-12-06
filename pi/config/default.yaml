@@ -1,0 +1,88 @@
+# 1-DOF helicopter framework configuration.
+# Copy to config/local.yaml and override only what you change:  python -m heli gui -c config/local.yaml
+# Angles in this file are DEGREES unless the key says otherwise. theta = 0 is horizontal, negative = below.
+
+model:            # Milestone 1 parameter set (estimates -> replace with identified values)
+  L: 0.72         # m, pivot to propeller
+  J: 0.0753       # kg m^2
+  Mg: 1.188       # N m, gravity-moment coefficient
+  b: 0.060        # N m s/rad
+  Fmax: 2.8       # N, thrust at q = 1
+  tau_m: 0.16     # s, motor time constant
+
+link:
+  port: /dev/serial0      # Pi 4 GPIO14/15 (PL011 after dtoverlay=disable-bt)
+  baud: 460800
+  timeout_s: 0.05         # no state packet for this long -> FAULT
+
+sensors:
+  pot:
+    raw_zero: 32760        # oversampled raw value at theta = 0 (horizontal). Set with GUI "Zero pot".
+    deg_per_count: 0.004120  # 270 deg pot over 0..65520 (16 x 12-bit sum). Calibrate! (see README)
+    sign: 1                # flip to -1 if theta increases downward
+  imu:
+    axis: 0                # gyro axis aligned with the pivot: 0=x 1=y 2=z
+    sign: 1                # flip so that gyro rate has the same sign as d(theta)/dt
+    lsb_per_dps: 65.5      # MPU6050 at +-500 dps
+    bias_samples: 400      # samples averaged for gyro bias (2 s at 200 Hz), done while disarmed
+
+estimator:
+  cf_tau_s: 0.15           # complementary filter crossover: below -> pot, above -> gyro integration
+  use_gyro: true           # false -> theta from pot only, omega from filtered pot derivative
+  diff_lpf_hz: 15          # low-pass on pot derivative (only when use_gyro: false)
+
+esc:
+  us_off: 1000             # motor stopped / arming pulse
+  us_min: 1080             # pulse where the motor just starts spinning  (u = 0)
+  us_max: 1900             # pulse used as u = 1 (q = 1, thrust = Fmax)
+  # Linear u -> pulse map. Replace with a measured table after thrust calibration.
+
+limits:
+  theta_max_deg: 45        # above -> FAULT (motor cut)
+  theta_min_deg: -60
+  u_max: 1.0
+
+reference:
+  bandwidth_rad_s: 2.0     # 3rd-order prefilter on setpoint steps -> smooth r, r', r'', r'''
+  default_deg: -20
+
+controller: smc            # controller active at start-up: smc | pid | manual
+
+controllers:               # initial gains; all of these are live-tunable in the GUI
+  smc:
+    lam: 3.0               # sliding surface s = e'' + 2 lam e' + lam^2 e
+    k: 40.0                # switching gain (rad/s^3)
+    phi: 4.0               # boundary layer width (rad/s^2); 0 -> pure sign()
+    ki: 8.0                # integral term in s (0 = report's surface); keep < 2 lam^3
+    x3_min: 0.25           # lower clamp on motor-speed estimate (G(x) -> 0 at q = 0)
+  pid:
+    kp: 1.2
+    ki: 0.6
+    kd: 0.35
+    ff: true               # add balancing feed-forward u_eq(theta_ref)
+  manual:
+    u: 0.0
+
+log:
+  dir: logs
+
+gui:
+  host: 0.0.0.0
+  port: 8080
+  telemetry_hz: 50
+
+sim:                       # used only with --sim
+  realtime: true
+  rate_hz: 200
+  arm_time_s: 2.0
+  theta0_deg: -50          # arm resting on the lower stop
+  stop_min_deg: -50
+  stop_max_deg: 50
+  pot_noise_counts: 15
+  gyro_noise_lsb: 8
+  gyro_bias_lsb: 25
+  mismatch:                # true plant = model * factor, to test robustness
+    J: 1.10
+    b: 1.30
+    Fmax: 0.92
+    tau_m: 1.15

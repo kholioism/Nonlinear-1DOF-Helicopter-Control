@@ -23,7 +23,7 @@ The STM32 is the clock. Every 5 ms it samples the sensors and sends one **STATE*
 | 0 | u8 | type | 0x01 |
 | 1 | u16 | seq | increments every tick |
 | 3 | u32 | t_us | `micros()` at the sample; the Pi uses its difference as dt |
-| 7 | u16 | pot_raw | sum of 16 × 12-bit ADC readings, 0…65520 |
+| 7 | u16 | pot_raw | sum of 16 × 12-bit ADC readings, 0…65520 (meaningless if no pot is fitted) |
 | 9 | i16[3] | gyro | MPU6050 raw, ±500 dps → 65.5 LSB/(°/s) |
 | 15 | i16[3] | accel | MPU6050 raw, ±4 g → 8192 LSB/g |
 | 21 | u16 | esc_us | pulse width being output now |
@@ -44,5 +44,5 @@ The STM32 is the clock. Every 5 ms it samples the sensors and sends one **STATE*
 1. **Arming:** ARM must be held for 2 s. During that time the ESC gets 1000 µs, then the STM32 reports ARMED.
 2. **Disarming:** if ARM drops, the output goes to 1000 µs immediately.
 3. **Watchdog:** while armed or arming, if no valid COMMAND arrives for 100 ms, the motor is cut and the WATCHDOG fault is latched.
-4. **Hard angle limit:** while armed, if `pot_raw` leaves `[POT_LIMIT_MIN, POT_LIMIT_MAX]`, the motor is cut and the ANGLE_LIMIT fault is latched.
+4. **Hard angle limit:** while armed, if the accelerometer tilt `atan2(a_radial, a_normal)` stays outside `[ACC_LIMIT_MIN_DEG, ACC_LIMIT_MAX_DEG]` for 50 ms, or the IMU stops answering for 20 ms, the motor is cut and the ANGLE_LIMIT fault is latched. With `USE_POT_LIMIT = true` the check uses `pot_raw` against `[POT_LIMIT_MIN, POT_LIMIT_MAX]` instead.
 5. **Latched faults:** they block arming until a COMMAND with CLEAR_FAULT arrives.

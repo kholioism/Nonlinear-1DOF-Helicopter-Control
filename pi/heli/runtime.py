@@ -8,7 +8,8 @@ States
   DISARMED --arm--> ARMING --(STM32 reports armed)--> ARMED --start--> RUNNING
   RUNNING --stop--> ARMED        any --disarm--> DISARMED
   any armed state --fault--> FAULT --reset--> DISARMED
-Faults: angle outside limits, link timeout, STM32 watchdog / angle-limit flag.
+Faults: angle outside limits, link timeout, STM32 watchdog / angle-limit flag,
+IMU lost while running with the accelerometer as the angle source.
 """
 from __future__ import annotations
 
@@ -55,6 +56,7 @@ class ControlLoop:
         self.compute_ms = 0.0
         self.tick = 0
         self._zero_acc = None
+        self._imu_bad_ticks = 0
         self.last_meas = None
         self.last_pkt = None
         self.ref = self.refgen.ref
@@ -113,6 +115,8 @@ class ControlLoop:
                 return self._msg("arm ignored: gyro bias calibration still running (keep rig still)")
             if self.cfg["estimator"]["use_gyro"] and not (self.last_pkt and self.last_pkt.flags & P.SF_IMU_OK):
                 return self._msg("arm ignored: IMU not detected (fix wiring or set estimator.use_gyro: false)")
+            if self.est.theta is None:
+                return self._msg("arm ignored: no absolute angle yet (check sensors.angle_source and the sensor)")
             self.state = ARMING
             self._msg("arming ESC")
         elif cmd == "disarm":
@@ -163,11 +167,11 @@ class ControlLoop:
             self.refgen.set(c.get("deg"), c.get("mode"), c.get("amp_deg"), c.get("period_s"),
                             c.get("bandwidth"))
             self.log.event(self.t, "ref", {k: v for k, v in c.items() if k != "cmd"})
-        elif cmd == "zero_pot":
+        elif cmd in ("zero_pot", "zero_angle"):
             if st == RUNNING:
-                return self._msg("stop before zeroing the pot")
+                return self._msg("stop before zeroing the angle")
             self._zero_acc = []
-            self._msg("zeroing pot: hold the arm horizontal")
+            self._msg(f"zeroing {self.sensors.source} angle: hold the arm horizontal and still")
         elif cmd == "cal_gyro":
             if st == RUNNING:
                 return self._msg("stop before gyro calibration")
@@ -209,21 +213,30 @@ class ControlLoop:
         if pkt.cmd_seq_echo in self.sent_at:
             self.rtt_ms = (time.perf_counter() - self.sent_at.pop(pkt.cmd_seq_echo)) * 1e3
 
-        meas = self.sensors.convert(pkt)
+        meas = self.sensors.convert(pkt, dt)
         self.last_meas, self.last_pkt = meas, pkt
         if not self.sensors.bias_ready and self.state in (DISARMED, FAULT):
             if self.sensors.feed_bias(meas.gyro_raw):
                 self._msg(f"gyro bias = {self.sensors.gyro_bias:.1f} LSB")
-                meas = self.sensors.convert(pkt)
+                meas = self.sensors.convert(pkt, dt)
         if self._zero_acc is not None:
-            self._zero_acc.append(pkt.pot_raw)
-            if len(self._zero_acc) >= 100:
+            accel_src = self.sensors.source == "accel"
+            if accel_src:
+                if not math.isnan(meas.theta_acc):   # raw accel angle = measured + current offset
+                    self._zero_acc.append(math.degrees(meas.theta_acc) + self.cfg["sensors"]["accel"]["zero_deg"])
+            else:
+                self._zero_acc.append(pkt.pot_raw)
+            if len(self._zero_acc) >= 200:
                 z = sum(self._zero_acc) / len(self._zero_acc)
-                self.cfg["sensors"]["pot"]["raw_zero"] = round(z, 1)
+                if accel_src:
+                    self.cfg["sensors"]["accel"]["zero_deg"] = round(z, 3)
+                    self._msg(f"accel zero = {z:.2f} deg mounting offset (Save to keep it)")
+                else:
+                    self.cfg["sensors"]["pot"]["raw_zero"] = round(z, 1)
+                    self._msg(f"pot zero = {z:.1f} counts (Save to keep it)")
                 self._zero_acc = None
                 self.est.reset()
-                self._msg(f"pot zero = {z:.1f} counts (Save to keep it)")
-                meas = self.sensors.convert(pkt)
+                meas = self.sensors.convert(pkt, dt)
 
         armed_hw = bool(pkt.flags & P.SF_ARMED)
         u_applied = self._us_to_u(pkt.esc_us) if armed_hw else 0.0
@@ -240,8 +253,14 @@ class ControlLoop:
             self._msg("ESC armed")
         if self.state in (ARMED, RUNNING) and not armed_hw and self.tick % 10 == 0:
             self.fault("STM32 disarmed unexpectedly")
+        if self.sensors.source == "accel" and not pkt.flags & P.SF_IMU_OK:
+            self._imu_bad_ticks += 1
+            if self.state in (ARMING, ARMED, RUNNING) and self._imu_bad_ticks > 10:
+                self.fault("IMU lost (accelerometer is the angle source)")
+        else:
+            self._imu_bad_ticks = 0
         lim = self.cfg["limits"]
-        th_deg = math.degrees(self.est.theta)
+        th_deg = math.degrees(self.est.theta) if self.est.theta is not None else float("nan")
         if self.state == RUNNING and not (lim["theta_min_deg"] <= th_deg <= lim["theta_max_deg"]):
             self.fault(f"angle {th_deg:.1f} deg outside [{lim['theta_min_deg']}, {lim['theta_max_deg']}]")
 
@@ -253,7 +272,8 @@ class ControlLoop:
             self.u = min(u, lim["u_max"])
             us = self._u_to_us(self.u)
         else:
-            self.refgen.snap(self.est.theta)
+            if self.est.theta is not None:
+                self.refgen.snap(self.est.theta)
             self.ref = self.refgen.ref
             self.u, self.diag = 0.0, {}
             us = self.cfg["esc"]["us_off"]
@@ -285,7 +305,9 @@ class ControlLoop:
 
     def _row(self, pkt, meas, dt) -> dict:
         return {"t": self.t, "seq": pkt.seq, "state": self.state, "ctrl": self.ctrl_name,
-                "theta_pot": math.degrees(meas.theta_pot), "theta": math.degrees(self.est.theta),
+                "theta_pot": math.degrees(meas.theta_pot), "theta_acc": math.degrees(meas.theta_acc),
+                "theta_abs": math.degrees(meas.theta_abs),
+                "theta": math.degrees(self.est.theta) if self.est.theta is not None else float("nan"),
                 "omega": math.degrees(self.est.omega), "x3": self.est.x3,
                 "r": math.degrees(self.ref.r), "rd": math.degrees(self.ref.rd), "u": self.u,
                 "esc_us": pkt.esc_us, "s": self.diag.get("s", float("nan")),
@@ -303,6 +325,10 @@ class ControlLoop:
                 "dropped": getattr(self.plant, "dropped", 0),
                 "bias_ready": self.sensors.bias_ready, "gyro_bias": self.sensors.gyro_bias,
                 "pot_zero": self.cfg["sensors"]["pot"]["raw_zero"],
+                "angle_source": self.sensors.source,
+                "accel_zero": self.cfg["sensors"]["accel"]["zero_deg"],
+                "theta_acc": (math.degrees(self.last_meas.theta_acc)
+                              if self.last_meas and not math.isnan(self.last_meas.theta_acc) else None),
                 "pot_raw": self.last_pkt.pot_raw if self.last_pkt else None,
                 "imu_ok": bool(self.last_pkt and self.last_pkt.flags & P.SF_IMU_OK),
                 "logging": os.path.basename(self.log.path) if self.log.active else "",

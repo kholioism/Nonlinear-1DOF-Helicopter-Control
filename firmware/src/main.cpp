@@ -4,9 +4,10 @@
 //   every 5 ms (200 Hz): sample pot (16x oversampled) + MPU6050 -> send STATE packet
 //   on every COMMAND: update ESC pulse (only while armed)
 //   safety: ESC arming sequence, command watchdog, hard angle limit - all latched
+//   angle for the hard limit: MPU6050 accelerometer by default (no pot needed), or the pot
 //
 // Wiring
-//   PA0  <- potentiometer wiper (pot ends to 3.3 V and GND)
+//   PA0  <- potentiometer wiper (OPTIONAL; pot ends to 3.3 V and GND)
 //   PA8  -> ESC signal (TIM1_CH1); ESC GND to Blue Pill GND. Do NOT feed the ESC's BEC 5 V
 //           into the Blue Pill if it is also powered over USB.
 //   PA9  -> Pi GPIO15 (RXD, pin 10)      PA10 <- Pi GPIO14 (TXD, pin 8)      GND <-> Pi GND (pin 6)
@@ -26,8 +27,19 @@ static const uint16_t ESC_OFF_US = 1000;       // motor off / arming pulse
 static const uint16_t ESC_MAX_US = 2000;
 static const uint32_t ARM_MS = 2000;           // hold ESC_OFF this long before accepting throttle
 static const uint32_t WATCHDOG_MS = 100;       // no valid command for this long -> cut + latch
+// Hard angle limit source. false: accelerometer angle (gyro + accel rig, default). true: pot.
+static const bool USE_POT_LIMIT = false;
 static const uint16_t POT_LIMIT_MIN = 0;       // hard angle limits in raw pot counts.
 static const uint16_t POT_LIMIT_MAX = 65535;   //   Set after calibration (disabled at 0..65535).
+// Accelerometer limit: static tilt from gravity, theta = atan2(sr*a[radial], sn*a[normal]).
+// Same axes/signs as sensors.accel in the Pi config. Wide on purpose: prop vibration and
+// centripetal terms are not corrected here, the Pi applies the tight limits.
+static const int ACC_RADIAL_AXIS = 0, ACC_RADIAL_SIGN = 1;   // along the arm, towards the motor
+static const int ACC_NORMAL_AXIS = 2, ACC_NORMAL_SIGN = 1;   // normal to the arm, up at theta = 0
+static const float ACC_LIMIT_MIN_DEG = -75.0f;  // set just inside the mechanical stops
+static const float ACC_LIMIT_MAX_DEG = 65.0f;
+static const uint8_t ACC_LIMIT_TICKS = 10;      // must stay outside 50 ms before it trips
+static const uint8_t IMU_LOST_TICKS = 4;        // armed with no IMU for 20 ms -> cut (accel mode)
 static const int POT_PIN = PA0;
 static const int ESC_PIN = PA8;
 static const int LED_PIN = PC13;
@@ -43,6 +55,7 @@ static bool armed = false, arming = false, faultWatchdog = false, faultAngle = f
 static uint32_t armingStartMs = 0, lastCmdMs = 0;
 static uint16_t lastCmdSeq = 0, stateSeq = 0;
 static uint16_t lastPot = 0;
+static uint8_t accOutTicks = 0, imuLostTicks = 0;
 static uint8_t rxBuf[32];
 static size_t rxLen = 0;
 static uint32_t nextTickUs = 0;
@@ -165,13 +178,29 @@ void loop() {
   // --- safety
   if ((armed || arming) && nowMs - lastCmdMs > WATCHDOG_MS) { faultWatchdog = true; disarm(); }
   lastPot = readPot();
-  if (armed && (lastPot < POT_LIMIT_MIN || lastPot > POT_LIMIT_MAX)) { faultAngle = true; disarm(); }
+  if (USE_POT_LIMIT && armed && (lastPot < POT_LIMIT_MIN || lastPot > POT_LIMIT_MAX)) {
+    faultAngle = true;
+    disarm();
+  }
 
   // --- sensors -> Pi
   static int16_t accel[3] = {0, 0, 0}, gyro[3] = {0, 0, 0};
-  if (!imu.read(accel, gyro)) {
+  bool imuFresh = imu.read(accel, gyro);
+  if (!imuFresh) {
     static uint32_t retryMs = 0;
     if (nowMs - retryMs > 500) { retryMs = nowMs; imu.begin(); }  // hot-plug / glitch recovery
+  }
+  if (!USE_POT_LIMIT) {
+    // without a pot the IMU is the only angle sensor: losing it while armed is an angle fault
+    imuLostTicks = imuFresh ? 0 : (imuLostTicks < 255 ? imuLostTicks + 1 : 255);
+    if ((armed || arming) && imuLostTicks > IMU_LOST_TICKS) { faultAngle = true; disarm(); }
+    if (imuFresh) {
+      float th = atan2f((float)(ACC_RADIAL_SIGN * accel[ACC_RADIAL_AXIS]),
+                        (float)(ACC_NORMAL_SIGN * accel[ACC_NORMAL_AXIS])) * (180.0f / PI);
+      bool out = th < ACC_LIMIT_MIN_DEG || th > ACC_LIMIT_MAX_DEG;
+      accOutTicks = out ? (accOutTicks < 255 ? accOutTicks + 1 : 255) : 0;
+      if (armed && accOutTicks > ACC_LIMIT_TICKS) { faultAngle = true; disarm(); }
+    }
   }
   sendState(accel, gyro);
   led(nowMs);

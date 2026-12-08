@@ -1,3 +1,4 @@
+import dataclasses
 import math, os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from heli.config import load_config
@@ -61,4 +62,50 @@ def test_stm32_watchdog_when_pi_stops_sending():
         loop.plant.read_state(0.05)
     assert not loop.plant.armed and loop.plant.esc_us == loop.cfg["esc"]["us_off"]
     loop.step()
+    assert loop.state == FAULT
+
+
+# ---------------------------------------------------------------- gyro + accelerometer
+def test_accel_zero_finds_mounting_tilt():
+    loop = make("smc")
+    loop.handle({"cmd": "disarm"})
+    loop.plant.th, loop.plant.w = 0.0, 0.0          # arm held horizontal
+    loop.plant.stop_min = loop.plant.stop_max = 0.0
+    loop.handle({"cmd": "zero_angle"})
+    run_for(loop, 1.5)
+    tilt = loop.cfg["sim"]["accel_tilt_deg"]
+    assert abs(loop.cfg["sensors"]["accel"]["zero_deg"] - tilt) < 0.2
+
+
+def test_smc_true_angle_with_accel_source():
+    cfg_tilt = {"accel": dict(load_config()["sensors"]["accel"], zero_deg=1.5)}
+    loop = make("smc", sensors=cfg_tilt)
+    assert loop.sensors.source == "accel"
+    loop.handle({"cmd": "ref", "deg": -10})
+    loop.handle({"cmd": "start"})
+    run_for(loop, 20)
+    assert loop.state == RUNNING
+    assert abs(math.degrees(loop.plant.th) + 10) < 1.0     # true angle, not the estimate
+
+
+def test_pot_source_still_works():
+    pot = dict(load_config()["sensors"]["pot"], fitted=True)
+    loop = make("smc", sensors={"angle_source": "pot", "pot": pot}, estimator={"cf_tau_s": 0.15})
+    loop.handle({"cmd": "ref", "deg": -10})
+    loop.handle({"cmd": "start"})
+    run_for(loop, 15)
+    assert abs(math.degrees(loop.plant.th) + 10) < 1.0
+
+
+def test_imu_loss_faults_when_accel_is_the_source():
+    loop = make("smc")
+    loop.handle({"cmd": "start"})
+    run_for(loop, 1)
+    orig = loop.plant.read_state
+
+    def no_imu(timeout):
+        pkt = orig(timeout)
+        return dataclasses.replace(pkt, flags=pkt.flags & ~0x04)
+    loop.plant.read_state = no_imu
+    run_for(loop, 0.2)
     assert loop.state == FAULT

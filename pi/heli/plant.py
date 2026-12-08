@@ -157,7 +157,7 @@ class SimPlant:
             if i != self.imu["axis"]:
                 gyro[i] = int(self.rng.gauss(0, self.cfg["sim"]["gyro_noise_lsb"]))
         gyro = [max(-32768, min(32767, v)) for v in gyro]
-        accel = (0, int(8192 * math.sin(self.th)), int(8192 * math.cos(self.th)))
+        accel = self._accel()
         flags = P.SF_IMU_OK
         if self.armed:
             flags |= P.SF_ARMED
@@ -167,6 +167,25 @@ class SimPlant:
             flags |= P.SF_WATCHDOG
         return P.StatePacket(self.seq, self.t_us, pot, tuple(gyro), accel, self.esc_us, flags,
                              self.last_cmd_seq)
+
+    def _accel(self):
+        """MPU6050 accelerometer on the arm at r_m: specific force in the arm frame, raw LSB."""
+        a = self.cfg["sensors"]["accel"]
+        s = self.cfg["sim"]
+        u = self._us_to_u(self.esc_us) if self.armed else 0.0
+        wdot = self._deriv(self.th, self.w, self.q, u)[1]
+        if (self.th <= self.stop_min and wdot < 0) or (self.th >= self.stop_max and wdot > 0):
+            wdot = 0.0  # resting on a mechanical stop: the stop takes the torque
+        g, r = 9.80665, a["r_m"]
+        tilt = math.radians(s.get("accel_tilt_deg", 0.0))
+        fr = g * math.sin(self.th + tilt) - r * self.w ** 2
+        fn = g * math.cos(self.th + tilt) + r * wdot
+        sd = s.get("accel_noise_lsb", 0) + s.get("accel_vib_lsb", 0) * self.q ** 2
+        out = [0, 0, 0]
+        k = a["lsb_per_g"] / g
+        out[a["radial_axis"]] = a["radial_sign"] * fr * k
+        out[a["normal_axis"]] = a["normal_sign"] * fn * k
+        return tuple(max(-32768, min(32767, int(round(v + self.rng.gauss(0, sd))))) for v in out)
 
     def send_command(self, cmd: P.CommandPacket) -> None:
         # firmware command handling (mirrors firmware/src/main.cpp)

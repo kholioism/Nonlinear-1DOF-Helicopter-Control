@@ -16,18 +16,34 @@ link:
   timeout_s: 0.05         # no state packet for this long -> FAULT
 
 sensors:
+  angle_source: accel      # accel: MPU6050 gyro + accelerometer (default) | pot: gyro + pivot potentiometer
   pot:
+    fitted: false          # true if a pot is wired to PA0 (optional with angle_source: accel)
     raw_zero: 32760        # oversampled raw value at theta = 0 (horizontal). Set with GUI "Zero pot".
     deg_per_count: 0.004120  # 270 deg pot over 0..65520 (16 x 12-bit sum). Calibrate! (see README)
     sign: 1                # flip to -1 if theta increases downward
   imu:
-    axis: 0                # gyro axis aligned with the pivot: 0=x 1=y 2=z
-    sign: 1                # flip so that gyro rate has the same sign as d(theta)/dt
+    # Default mounting: MPU6050 flat on the top face of the arm, chip x pointing to the motor,
+    # chip z up. Then the pivot axis is chip y and y reads -theta_dot. Verify in bring-up step 2.
+    axis: 1                # gyro axis aligned with the pivot: 0=x 1=y 2=z
+    sign: -1               # flip so that gyro rate has the same sign as d(theta)/dt
     lsb_per_dps: 65.5      # MPU6050 at +-500 dps
     bias_samples: 400      # samples averaged for gyro bias (2 s at 200 Hz), done while disarmed
+  accel:
+    radial_axis: 0         # accel axis along the arm, pointing to the motor (reads +g sin theta)
+    radial_sign: 1
+    normal_axis: 2         # accel axis normal to the arm, up when horizontal (reads +g cos theta)
+    normal_sign: 1
+    lsb_per_g: 8192        # MPU6050 at +-4 g (firmware setting)
+    r_m: 0.10              # m, pivot to IMU centre. MEASURE IT: used for centripetal/tangential correction
+    zero_deg: 0.0          # mounting tilt; set with GUI "Zero angle" while the arm is held horizontal
+    tangential_correction: true
+    alpha_lpf_hz: 10       # low-pass on the gyro derivative used for the r*omega_dot correction
 
 estimator:
-  cf_tau_s: 0.15           # complementary filter crossover: below -> pot, above -> gyro integration
+  cf_tau_s: 0.5            # complementary filter crossover: below -> absolute sensor (accel/pot),
+                           # above -> gyro integration. 0.5 s rejects prop vibration on the accel;
+                           # 0.15 s is enough with a pot.
   use_gyro: true           # false -> theta from pot only, omega from filtered pot derivative
   diff_lpf_hz: 15          # low-pass on pot derivative (only when use_gyro: false)
 
@@ -81,6 +97,9 @@ sim:                       # used only with --sim
   pot_noise_counts: 15
   gyro_noise_lsb: 8
   gyro_bias_lsb: 25
+  accel_noise_lsb: 80      # accelerometer white noise (about 0.01 g)
+  accel_vib_lsb: 1200      # extra prop-vibration noise at full motor speed (scales with q^2)
+  accel_tilt_deg: 1.5      # IMU mounting tilt the "Zero angle" calibration has to find
   mismatch:                # true plant = model * factor, to test robustness
     J: 1.10
     b: 1.30

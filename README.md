@@ -5,7 +5,7 @@ The Raspberry Pi 4B runs the SMC, a web GUI and the logging. An STM32 Blue Pill 
 ```
  ┌──────────────── Raspberry Pi 4B ───────────────────────────────┐        ┌──── STM32F103 Blue Pill ────┐
  │  GUI process (any core)          control process (CPU3, FIFO)  │  UART  │  200 Hz tick                 │
- │  http://pi:8080  ◄─SSE──  Hub ◄── telemetry ── ControlLoop ────┼◄──────►│  pot (PA0, 16× oversample)   │
+ │  http://pi:8080  ◄─SSE──  Hub ◄── telemetry ── ControlLoop ────┼◄──────►│  pot (PA0, optional)         │
  │  buttons / gains ───────────────► commands ──►  sensors→est.   │ 460800 │  MPU6050 (I²C PB6/PB7)       │
  │                                                 →ref→ctrl→sup. │  COBS  │  ESC PWM 400 Hz (PA8)        │
  │                                                 → logs/*.csv   │  +CRC  │  arming, watchdog, limits    │
@@ -78,7 +78,7 @@ In the GUI:
 | PA9 (TX) | Pi GPIO15 / pin 10 (RXD) | 3.3 V on both sides, so no level shifter needed |
 | PA10 (RX) | Pi GPIO14 / pin 8 (TXD) | |
 | GND | Pi GND (pin 6) **and** ESC GND | common ground is mandatory |
-| PA0 | pot wiper | pot ends to 3.3 V and GND (not 5 V) |
+| PA0 | pot wiper (optional) | pot ends to 3.3 V and GND (not 5 V) |
 | PB6 / PB7 | MPU6050 SCL / SDA | VCC 3.3 V. Mount the IMU on the arm with one gyro axis along the pivot axis |
 | PA8 | ESC signal | |
 
@@ -98,13 +98,13 @@ If your ESC only accepts 50 Hz servo PWM, set `ESC_PWM_HZ = 50`. Expect up to 20
 ## Bring-up checklist (do these in order; propeller OFF until step 6)
 
 1. **Link check:** run `python -m heli monitor`. You should see about 200 packets/s, `crc_err` staying at 0, and flag `0x04` (IMU ok).
-2. **Signs:** lift the arm by hand. `pot` must change and gyro axis `imu.axis` must go positive. If either goes the wrong way, flip `sensors.pot.sign` or `sensors.imu.sign`. In the GUI, the "ω gyro" trace must match the slope of "pot".
-3. **Pot zero:** hold the arm horizontal → **Zero pot** → **Save to config**.
-4. **Pot scale:** note `pot raw` at the horizontal and at a second angle you've measured (a protractor or a phone inclinometer works). Set `deg_per_count = Δdeg / Δcounts` in `config/local.yaml`.
+2. **Signs and axes (gyro + accel, the default):** lift the arm by hand. "accel angle" in the GUI must increase, and the gyro on `imu.axis` must go positive. If the angle moves the wrong way or barely moves, fix `sensors.accel.radial_axis/normal_axis` and their signs; if the gyro is reversed, flip `sensors.imu.sign`. The "ω gyro" trace must match the slope of the angle.
+3. **Angle zero:** hold the arm horizontal (spirit level) → **Zero angle** → **Save to config**. This stores the IMU mounting tilt in `sensors.accel.zero_deg`. Measure the pivot-to-IMU distance and set `sensors.accel.r_m`.
+4. **Angle check:** hold the arm at a second measured angle (protractor or phone inclinometer); "accel angle" should agree within about 1°. With a pot instead (`angle_source: pot`, `pot.fitted: true`): zero it the same way and set `deg_per_count = Δdeg / Δcounts`.
 5. **ESC:** in manual mode, raise `u` slowly with the prop off and note the pulse where the motor starts. That value is `esc.us_min`.
 6. **Thrust map (prop on):** keep the GUI open and the kill key ready. In manual mode, step `u` by about 0.02 and wait about 3 s each step. Then run `python tools/fit_static.py logs/<run>_manual.csv`, which gives `Fmax = c·Mg/L`. Update `model.Fmax`.
 7. **Motor τ and damping:** use small manual steps around balance and fit `tau_m` and `b` from the response (compare against `--sim` with your values).
-8. **Set the hard limits:** put `POT_LIMIT_MIN/MAX` in `main.cpp` just inside the mechanical stops, then reflash.
+8. **Set the hard limits:** read "accel angle" just inside each mechanical stop and put those values (minus a few degrees of margin) in `ACC_LIMIT_MIN_DEG/MAX_DEG` in `main.cpp`, then reflash. With a pot, use `USE_POT_LIMIT = true` and `POT_LIMIT_MIN/MAX` instead.
 9. **Closed loop:** start with the SMC at the defaults and `limits.u_max: 0.9`, using small setpoint steps.
 
 ## SMC notes (`pi/heli/controllers/smc.py`)

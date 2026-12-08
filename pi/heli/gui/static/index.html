@@ -115,7 +115,7 @@
       <h2>Calibration &amp; sensors</h2>
       <div class="kv" id="sens"></div>
       <div class="inline" style="margin-top:8px">
-        <button id="b_zero" title="hold arm horizontal, disarmed">Zero pot</button>
+        <button id="b_zero" title="hold arm horizontal, disarmed">Zero angle</button>
         <button id="b_gyro" title="rig still, disarmed">Gyro bias</button>
       </div>
     </section>
@@ -207,11 +207,11 @@ class Strip {
 function niceStep(x) { const p = Math.pow(10, Math.floor(Math.log10(x))); const m = x / p; return (m < 1.5 ? 1 : m < 3.5 ? 2 : m < 7.5 ? 5 : 10) * p; }
 function fmt(v, step) { const d = Math.max(0, -Math.floor(Math.log10(step))); return v.toFixed(Math.min(d, 3)); }
 
-const KEYS = ["t", "theta", "theta_pot", "r", "u", "x3", "s", "u_eq", "u_sw", "omega", "rd"];
+const KEYS = ["t", "theta", "theta_abs", "r", "u", "x3", "s", "u_eq", "u_sw", "omega", "rd"];
 const buf = Object.fromEntries(KEYS.map(k => [k, []]));
 const MAX = 3600;
 const plots = [
-  new Strip($("p_theta"), "angle °", [{k: "theta_pot", c: "#566170", label: "pot", w: 1}, {k: "r", c: "#f5b942", label: "ref", dash: [5, 4]}, {k: "theta", c: "#4fb3ff", label: "θ est"}]),
+  new Strip($("p_theta"), "angle °", [{k: "theta_abs", c: "#566170", label: "abs sensor", w: 1}, {k: "r", c: "#f5b942", label: "ref", dash: [5, 4]}, {k: "theta", c: "#4fb3ff", label: "θ est"}]),
   new Strip($("p_u"), "command", [{k: "u", c: "#3ecf8e", label: "u"}, {k: "x3", c: "#c58cff", label: "x3 est", dash: [4, 3]}]),
   new Strip($("p_s"), "SMC", [{k: "s", c: "#ff8a5c", label: "s"}, {k: "u_eq", c: "#4fb3ff", label: "u_eq", w: 1}, {k: "u_sw", c: "#c58cff", label: "u_sw", w: 1}]),
   new Strip($("p_w"), "rate °/s", [{k: "omega", c: "#4fb3ff", label: "ω gyro"}, {k: "rd", c: "#f5b942", label: "r'", dash: [5, 4]}]),
@@ -255,7 +255,8 @@ function setStatus(s) {
   if (document.activeElement !== sel) sel.value = s.ctrl;
   if (gainsBuiltFor !== s.ctrl) buildGains(s.ctrl);
   $("sens").innerHTML = [
-    ["pot raw", s.pot_raw], ["pot zero", s.pot_zero], ["gyro bias", s.bias_ready ? s.gyro_bias?.toFixed(1) + " LSB" : "calibrating…"],
+    ["angle source", s.angle_source],
+    ...(s.angle_source === "accel" ? [["accel angle", s.theta_acc == null ? "–" : s.theta_acc.toFixed(2) + "°"], ["accel zero", s.accel_zero + "°"]] : [["pot raw", s.pot_raw], ["pot zero", s.pot_zero]]), ["gyro bias", s.bias_ready ? s.gyro_bias?.toFixed(1) + " LSB" : "calibrating…"],
     ["IMU", s.imu_ok ? "ok" : "NOT detected"], ["compute", s.compute_ms?.toFixed(3) + " ms"],
     ["model", Object.entries(s.model).map(([k, v]) => `${k}=${v}`).join(" ")]
   ].map(([k, v]) => `<span>${k}</span><span>${v}</span>`).join("");
@@ -311,7 +312,7 @@ $("r_deg").onchange = () => post({cmd: "ref", deg: +$("r_deg").value});
 $("r_degn").onchange = () => { $("r_deg").value = $("r_degn").value; post({cmd: "ref", deg: +$("r_degn").value}); };
 $("b_ref").onclick = () => post({cmd: "ref", deg: +$("r_degn").value, mode: $("r_mode").value, amp_deg: +$("r_amp").value, period_s: +$("r_per").value, bandwidth: +$("r_bw").value});
 $("dist").oninput = () => { $("distv").textContent = (+$("dist").value).toFixed(2); post({cmd: "disturb", nm: +$("dist").value}); };
-$("b_zero").onclick = () => post({cmd: "zero_pot"});
+$("b_zero").onclick = () => post({cmd: "zero_angle"});
 $("b_gyro").onclick = () => post({cmd: "cal_gyro"});
 $("b_rec").onclick = () => post({cmd: "log_start", note: prompt("Note for this log (optional)") || ""});
 $("b_recstop").onclick = () => { post({cmd: "log_stop"}); setTimeout(loadLogs, 400); };

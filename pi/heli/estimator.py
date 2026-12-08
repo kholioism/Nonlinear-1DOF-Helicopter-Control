@@ -1,21 +1,36 @@
 """Raw sensor conversion and state estimation.
 
 States the SMC needs:  x1 = theta, x2 = theta_dot, x3 = q (motor speed, NOT measured)
-  * theta     : complementary filter, pot (low freq) + integrated gyro (high freq)
-  * theta_dot : gyro rate (bias removed) - no differentiation of the noisy pot
+  * theta     : complementary filter. The absolute (low-frequency) reference is either
+                the MPU6050 accelerometer (sensors.angle_source: accel, the default) or
+                the pivot potentiometer (angle_source: pot). The integrated gyro carries
+                the high-frequency part.
+  * theta_dot : gyro rate (bias removed) - no differentiation of a noisy angle signal
   * q         : open-loop observer of the motor model  q' = (u - q)/tau_m,
                 driven by the command the STM32 reports it actually applied
+
+Accelerometer angle. An accelerometer at distance r from the pivot on the arm measures
+specific force; with theta from horizontal (positive = propeller end up):
+    f_r = g sin(theta) - r omega^2        (axis along the arm, pointing to the motor)
+    f_n = g cos(theta) + r omega_dot      (axis normal to the arm, pointing up at theta = 0)
+so  theta_acc = atan2(f_r + r omega^2, f_n - r omega_dot) - zero_offset.
+The centripetal term uses the gyro; the tangential term uses a low-passed gyro derivative.
+Observability (gyro + f_r): det O = -2 g kF x3 cos(theta) != 0 for q > 0, |theta| < 90 deg.
 """
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass
 
+G = 9.80665
+
 
 @dataclass
 class Measurement:
-    theta_pot: float   # rad
+    theta_abs: float   # rad, absolute angle from the configured source (accel or pot)
     omega_gyro: float  # rad/s (bias removed)
+    theta_pot: float   # rad (nan when no pot is fitted)
+    theta_acc: float   # rad (nan when the IMU is not ok)
     pot_raw: int
     gyro_raw: int
 
@@ -26,6 +41,12 @@ class SensorModel:
         self.gyro_bias = 0.0
         self._bias_acc = []
         self.bias_ready = False
+        self._omega_prev = None
+        self._alpha = 0.0  # low-passed angular acceleration for the tangential correction
+
+    @property
+    def source(self) -> str:
+        return self.cfg["sensors"].get("angle_source", "accel")
 
     def start_bias_calibration(self):
         self._bias_acc = []
@@ -42,13 +63,34 @@ class SensorModel:
             self.bias_ready = True
         return self.bias_ready
 
-    def convert(self, pkt) -> Measurement:
-        pot = self.cfg["sensors"]["pot"]
-        imu = self.cfg["sensors"]["imu"]
-        deg = pot["sign"] * (pkt.pot_raw - pot["raw_zero"]) * pot["deg_per_count"]
+    def accel_angle_raw(self, pkt, omega: float, alpha: float) -> float:
+        """Accelerometer angle before the zero offset, in rad."""
+        a = self.cfg["sensors"]["accel"]
+        fr = a["radial_sign"] * pkt.accel[a["radial_axis"]] / a["lsb_per_g"] * G
+        fn = a["normal_sign"] * pkt.accel[a["normal_axis"]] / a["lsb_per_g"] * G
+        r = a["r_m"]
+        fr += r * omega * omega
+        if a.get("tangential_correction", True):
+            fn -= r * alpha
+        return math.atan2(fr, fn)
+
+    def convert(self, pkt, dt: float = 0.005) -> Measurement:
+        s = self.cfg["sensors"]
+        pot, imu, acc = s["pot"], s["imu"], s["accel"]
         graw = pkt.gyro[imu["axis"]]
         w = imu["sign"] * math.radians((graw - self.gyro_bias) / imu["lsb_per_dps"])
-        return Measurement(math.radians(deg), w, pkt.pot_raw, graw)
+        if self._omega_prev is not None and dt > 0:
+            k = 1 - math.exp(-2 * math.pi * acc.get("alpha_lpf_hz", 10) * dt)
+            self._alpha += k * ((w - self._omega_prev) / dt - self._alpha)
+        self._omega_prev = w
+
+        th_pot = math.radians(pot["sign"] * (pkt.pot_raw - pot["raw_zero"]) * pot["deg_per_count"]) \
+            if pot.get("fitted", True) else float("nan")
+        imu_ok = bool(pkt.flags & 0x04)
+        th_acc = self.accel_angle_raw(pkt, w, self._alpha) - math.radians(acc["zero_deg"]) \
+            if imu_ok else float("nan")
+        th_abs = th_acc if self.source == "accel" else th_pot
+        return Measurement(th_abs, w, th_pot, th_acc, pkt.pot_raw, graw)
 
 
 class Estimator:
@@ -57,30 +99,36 @@ class Estimator:
         self.theta = None
         self.omega = 0.0
         self.x3 = 0.0
-        self._pot_prev = None
-        self._dpot = 0.0
+        self._abs_prev = None
+        self._dabs = 0.0
 
     def reset(self, theta: float | None = None):
         self.theta = theta
         self.omega = 0.0
-        self._pot_prev = None
+        self._abs_prev = None
 
     def update(self, m: Measurement, dt: float, u_applied: float) -> None:
         e = self.cfg["estimator"]
         tau_m = self.cfg["model"]["tau_m"]
-        if self.theta is None:
-            self.theta = m.theta_pot
-        if e["use_gyro"]:
-            a = e["cf_tau_s"] / (e["cf_tau_s"] + dt)
-            self.theta = a * (self.theta + m.omega_gyro * dt) + (1 - a) * m.theta_pot
-            self.omega = m.omega_gyro
+        th_abs = m.theta_abs
+        if math.isnan(th_abs):          # absolute sensor missing this tick: coast on the gyro
+            if self.theta is not None:
+                self.theta += m.omega_gyro * dt
+                self.omega = m.omega_gyro
         else:
-            if self._pot_prev is None:
-                self._pot_prev = m.theta_pot
-            raw = (m.theta_pot - self._pot_prev) / dt
-            self._pot_prev = m.theta_pot
-            alpha = 1 - math.exp(-2 * math.pi * e["diff_lpf_hz"] * dt)
-            self._dpot += alpha * (raw - self._dpot)
-            self.theta, self.omega = m.theta_pot, self._dpot
+            if self.theta is None:
+                self.theta = th_abs
+            if e["use_gyro"]:
+                a = e["cf_tau_s"] / (e["cf_tau_s"] + dt)
+                self.theta = a * (self.theta + m.omega_gyro * dt) + (1 - a) * th_abs
+                self.omega = m.omega_gyro
+            else:
+                if self._abs_prev is None:
+                    self._abs_prev = th_abs
+                raw = (th_abs - self._abs_prev) / dt
+                self._abs_prev = th_abs
+                alpha = 1 - math.exp(-2 * math.pi * e["diff_lpf_hz"] * dt)
+                self._dabs += alpha * (raw - self._dabs)
+                self.theta, self.omega = th_abs, self._dabs
         # motor-speed observer, exact discretisation of first-order lag
         self.x3 += (1 - math.exp(-dt / tau_m)) * (u_applied - self.x3)

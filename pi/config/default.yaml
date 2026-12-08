@@ -16,6 +16,15 @@ link:
   timeout_s: 0.05         # no state packet for this long -> FAULT
 
 sensors:
+  # Who calibrates and filters the IMU (see heli/estimator.py):
+  #   pi             the Pi does gyro bias, "Zero angle", centripetal correction, complementary filter
+  #   external_axes  your firmware code already calibrated + filtered the axes (still raw LSB units)
+  #   external_angle your firmware code sends theta / theta_dot: accel[0] = 0.01 deg, gyro[0] = 0.01 deg/s
+  #   python         your filter in heli/user_imu.py returns (theta, theta_dot) on the Pi
+  imu_processing: pi
+  external_angle:
+    theta_scale_deg: 0.01  # deg per count of accel[0]
+    omega_scale_dps: 0.01  # deg/s per count of gyro[0]
   angle_source: accel      # accel: MPU6050 gyro + accelerometer (default) | pot: gyro + pivot potentiometer
   pot:
     fitted: false          # true if a pot is wired to PA0 (optional with angle_source: accel)

@@ -44,6 +44,19 @@ static const int POT_PIN = PA0;
 static const int ESC_PIN = PA8;
 static const int LED_PIN = PC13;
 
+// ------------------------------------------------------------------ your IMU code (optional)
+// If you calibrate/filter the MPU6050 yourself, put it in userImu(). It runs every tick (dt = 5 ms)
+// right after the burst read, before the safety checks and before the STATE packet is sent.
+//   IMU_OUTPUT_ANGLE = false: correct accel[] / gyro[] in place and keep raw LSB units
+//       (8192 LSB/g, 65.5 LSB/(deg/s)). Pi config: sensors.imu_processing: external_axes
+//   IMU_OUTPUT_ANGLE = true : write theta (0 = horizontal, + = propeller end up) to accel[0]
+//       in 0.01 deg and theta_dot to gyro[0] in 0.01 deg/s. Pi: imu_processing: external_angle
+// Leave the body empty to send raw values (Pi config imu_processing: pi or python).
+static const bool IMU_OUTPUT_ANGLE = false;
+static void userImu(int16_t accel[3], int16_t gyro[3], float dt) {
+  (void)accel; (void)gyro; (void)dt;
+}
+
 // ------------------------------------------------------------------ globals
 #define PiSerial Serial1  // USART1: PA10 = RX, PA9 = TX on the Blue Pill (core 2.x and 3.x)
 MPU6050 imu;
@@ -186,6 +199,7 @@ void loop() {
   // --- sensors -> Pi
   static int16_t accel[3] = {0, 0, 0}, gyro[3] = {0, 0, 0};
   bool imuFresh = imu.read(accel, gyro);
+  if (imuFresh) userImu(accel, gyro, TICK_US * 1e-6f);
   if (!imuFresh) {
     static uint32_t retryMs = 0;
     if (nowMs - retryMs > 500) { retryMs = nowMs; imu.begin(); }  // hot-plug / glitch recovery
@@ -195,8 +209,10 @@ void loop() {
     imuLostTicks = imuFresh ? 0 : (imuLostTicks < 255 ? imuLostTicks + 1 : 255);
     if ((armed || arming) && imuLostTicks > IMU_LOST_TICKS) { faultAngle = true; disarm(); }
     if (imuFresh) {
-      float th = atan2f((float)(ACC_RADIAL_SIGN * accel[ACC_RADIAL_AXIS]),
-                        (float)(ACC_NORMAL_SIGN * accel[ACC_NORMAL_AXIS])) * (180.0f / PI);
+      float th = IMU_OUTPUT_ANGLE
+                     ? accel[0] * 0.01f
+                     : atan2f((float)(ACC_RADIAL_SIGN * accel[ACC_RADIAL_AXIS]),
+                              (float)(ACC_NORMAL_SIGN * accel[ACC_NORMAL_AXIS])) * (180.0f / PI);
       bool out = th < ACC_LIMIT_MIN_DEG || th > ACC_LIMIT_MAX_DEG;
       accOutTicks = out ? (accOutTicks < 255 ? accOutTicks + 1 : 255) : 0;
       if (armed && accOutTicks > ACC_LIMIT_TICKS) { faultAngle = true; disarm(); }

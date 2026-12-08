@@ -14,6 +14,7 @@ def make(ctrl="smc", **cfg_over):
         cfg[k].update(v)
     loop = ControlLoop(cfg, SimPlant(cfg))
     loop.handle({"cmd": "select", "name": ctrl})
+    loop.step()                    # first packet (IMU flag, initial angle)
     while not loop.sensors.bias_ready:
         loop.step()
     loop.handle({"cmd": "arm"})
@@ -109,3 +110,35 @@ def test_imu_loss_faults_when_accel_is_the_source():
     loop.plant.read_state = no_imu
     run_for(loop, 0.2)
     assert loop.state == FAULT
+
+
+# ---------------------------------------------------------------- your own IMU calibration/filtering
+def _external(mode, **sim):
+    cfg_sim = dict(load_config()["sim"], realtime=False, **sim)
+    loop = make("smc", sensors={"imu_processing": mode}, sim=cfg_sim)
+    assert loop.sensors.bias_ready and loop.sensors.gyro_bias == 0.0   # Pi bias step skipped
+    loop.handle({"cmd": "ref", "deg": -10})
+    loop.handle({"cmd": "start"})
+    run_for(loop, 20)
+    assert loop.state == RUNNING
+    return loop
+
+
+def test_external_angle_from_firmware_is_used_as_is():
+    loop = _external("external_angle")
+    assert abs(math.degrees(loop.plant.th) + 10) < 1.0
+    assert abs(math.degrees(loop.est.theta) - loop.plant.last_accel[0] * 0.01) < 1e-6
+
+
+def test_external_axes_skip_bias_zero_and_filter():
+    loop = _external("external_axes")
+    assert abs(math.degrees(loop.plant.th) + 10) < 1.0
+    zero_before = loop.cfg["sensors"]["accel"]["zero_deg"]
+    loop.handle({"cmd": "zero_angle"})
+    run_for(loop, 1)
+    assert loop.cfg["sensors"]["accel"]["zero_deg"] == zero_before
+
+
+def test_python_hook():
+    loop = _external("python", gyro_bias_lsb=0, accel_tilt_deg=0.0)
+    assert abs(math.degrees(loop.plant.th) + 10) < 1.0

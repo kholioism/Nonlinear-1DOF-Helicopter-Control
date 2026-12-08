@@ -16,6 +16,19 @@ specific force; with theta from horizontal (positive = propeller end up):
 so  theta_acc = atan2(f_r + r omega^2, f_n - r omega_dot) - zero_offset.
 The centripetal term uses the gyro; the tangential term uses a low-passed gyro derivative.
 Observability (gyro + f_r): det O = -2 g kF x3 cos(theta) != 0 for q > 0, |theta| < 90 deg.
+
+Your own IMU calibration/filtering (sensors.imu_processing):
+  pi              default: the Pi does gyro bias, "Zero angle" offset, centripetal/tangential
+                  correction and the complementary filter (everything above)
+  external_axes   your firmware code already calibrated + filtered the axes; they still arrive
+                  in raw units (8192 LSB/g, 65.5 LSB/(deg/s)). Pi only converts units:
+                  theta = atan2(f_r, f_n), theta_dot = gyro. No bias, zero, correction or filter.
+  external_angle  your firmware code computes theta and theta_dot itself and sends them in the
+                  STATE packet: accel[0] = theta in 0.01 deg, gyro[0] = theta_dot in 0.01 deg/s
+                  (see userImu() in firmware/src/main.cpp). Pi uses them as they are.
+  python          your filter runs on the Pi: heli/user_imu.py process() gets the raw axes and
+                  returns (theta_rad, theta_dot_rad_s). Pi uses them as they are.
+In every mode the q observer still runs, and the IMU_OK flag still drives the dropout cut.
 """
 from __future__ import annotations
 
@@ -33,6 +46,7 @@ class Measurement:
     theta_acc: float   # rad (nan when the IMU is not ok)
     pot_raw: int
     gyro_raw: int
+    direct: bool = False  # theta_abs / omega_gyro are final (external filter): no complementary filter
 
 
 class SensorModel:
@@ -43,12 +57,24 @@ class SensorModel:
         self.bias_ready = False
         self._omega_prev = None
         self._alpha = 0.0  # low-passed angular acceleration for the tangential correction
+        self._user = None
+        if self.mode != "pi":           # the external filter owns calibration: nothing to do here
+            self.bias_ready = True
+        if self.mode == "python":
+            from . import user_imu
+            self._user = user_imu.UserImu(cfg)
+
+    @property
+    def mode(self) -> str:
+        return self.cfg["sensors"].get("imu_processing", "pi")
 
     @property
     def source(self) -> str:
         return self.cfg["sensors"].get("angle_source", "accel")
 
     def start_bias_calibration(self):
+        if self.mode != "pi":
+            return
         self._bias_acc = []
         self.bias_ready = False
 
@@ -74,7 +100,31 @@ class SensorModel:
             fn -= r * alpha
         return math.atan2(fr, fn)
 
+    def _convert_external(self, pkt, dt: float) -> Measurement:
+        s = self.cfg["sensors"]
+        imu_ok = bool(pkt.flags & 0x04)
+        nan = float("nan")
+        if not imu_ok:
+            th, w = nan, 0.0
+        elif self.mode == "external_angle":
+            ex = s.get("external_angle", {})
+            th = math.radians(pkt.accel[0] * ex.get("theta_scale_deg", 0.01))
+            w = math.radians(pkt.gyro[0] * ex.get("omega_scale_dps", 0.01))
+        elif self.mode == "python":
+            th, w = self._user.process(tuple(pkt.accel), tuple(pkt.gyro), dt)
+        else:  # external_axes: unit conversion only
+            a, imu = s["accel"], s["imu"]
+            th = math.atan2(a["radial_sign"] * pkt.accel[a["radial_axis"]],
+                            a["normal_sign"] * pkt.accel[a["normal_axis"]])
+            w = imu["sign"] * math.radians(pkt.gyro[imu["axis"]] / imu["lsb_per_dps"])
+        pot = s["pot"]
+        th_pot = math.radians(pot["sign"] * (pkt.pot_raw - pot["raw_zero"]) * pot["deg_per_count"]) \
+            if pot.get("fitted", False) else nan
+        return Measurement(th, w, th_pot, th, pkt.pot_raw, pkt.gyro[0], direct=True)
+
     def convert(self, pkt, dt: float = 0.005) -> Measurement:
+        if self.mode != "pi":
+            return self._convert_external(pkt, dt)
         s = self.cfg["sensors"]
         pot, imu, acc = s["pot"], s["imu"], s["accel"]
         graw = pkt.gyro[imu["axis"]]
@@ -111,7 +161,9 @@ class Estimator:
         e = self.cfg["estimator"]
         tau_m = self.cfg["model"]["tau_m"]
         th_abs = m.theta_abs
-        if math.isnan(th_abs):          # absolute sensor missing this tick: coast on the gyro
+        if m.direct and not math.isnan(th_abs):   # external filter: use its output as it is
+            self.theta, self.omega = th_abs, m.omega_gyro
+        elif math.isnan(th_abs):          # absolute sensor missing this tick: coast on the gyro
             if self.theta is not None:
                 self.theta += m.omega_gyro * dt
                 self.omega = m.omega_gyro

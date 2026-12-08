@@ -107,6 +107,18 @@ If your ESC only accepts 50 Hz servo PWM, set `ESC_PWM_HZ = 50`. Expect up to 20
 8. **Set the hard limits:** read "accel angle" just inside each mechanical stop and put those values (minus a few degrees of margin) in `ACC_LIMIT_MIN_DEG/MAX_DEG` in `main.cpp`, then reflash. With a pot, use `USE_POT_LIMIT = true` and `POT_LIMIT_MIN/MAX` instead.
 9. **Closed loop:** start with the SMC at the defaults and `limits.u_max: 0.9`, using small setpoint steps.
 
+## Using your own IMU calibration and filtering
+
+If you already calibrate and filter the MPU6050 yourself, set `sensors.imu_processing` in `config/local.yaml` so nothing is applied twice:
+
+| Your code | Where it goes | Set |
+|---|---|---|
+| Corrects the raw axes (bias, tilt, low-pass) and keeps raw units, 8192 LSB/g and 65.5 LSB/(°/s) | `userImu()` in `firmware/src/main.cpp`, `IMU_OUTPUT_ANGLE = false` | `imu_processing: external_axes`, plus the `sensors.accel` / `sensors.imu` axes and signs |
+| Computes θ and θ̇ itself | `userImu()`, `IMU_OUTPUT_ANGLE = true`; write `accel[0] = θ` in 0.01°, `gyro[0] = θ̇` in 0.01°/s | `imu_processing: external_angle` |
+| Runs on the Pi in Python | `pi/heli/user_imu.py`, `process()` returns `(θ rad, θ̇ rad/s)` | `imu_processing: python` |
+
+In all three, the Pi skips its gyro-bias step, the "Zero angle" offset, the centripetal correction and the complementary filter, and uses your θ and θ̇ as they are. θ = 0 is horizontal, positive is propeller end up. The motor-speed observer still runs, and the IMU-dropout cut still works on both the Pi and the STM32.
+
 ## SMC notes (`pi/heli/controllers/smc.py`)
 
 The code implements your derivation from *Advanced Project Closed Loop SMC*: s = ë + 2λė + λ²e, then u = −F/G − (k/G)·sgn(s).

@@ -92,6 +92,8 @@ class SimPlant:
         self.ticks_since_cmd = 0
         self.last_cmd_seq = 0
         self.gyro_bias = s["gyro_bias_lsb"]
+        if cfg["sensors"].get("imu_processing", "pi") == "external_axes":
+            self.gyro_bias = 0  # your calibration already removed bias and mounting tilt
         self._next_wall = time.monotonic()
         self.crc_errors = 0
         self.dropped = 0
@@ -158,6 +160,13 @@ class SimPlant:
                 gyro[i] = int(self.rng.gauss(0, self.cfg["sim"]["gyro_noise_lsb"]))
         gyro = [max(-32768, min(32767, v)) for v in gyro]
         accel = self._accel()
+        mode = self.cfg["sensors"].get("imu_processing", "pi")
+        if mode == "external_angle":   # emulate userImu() in the firmware sending theta / theta_dot
+            ex = self.cfg["sensors"].get("external_angle", {})
+            th = math.degrees(self.th) + self.rng.gauss(0, 0.1)
+            w = math.degrees(self.w) + self.rng.gauss(0, 0.2)
+            accel = (int(round(th / ex.get("theta_scale_deg", 0.01))), 0, 0)
+            gyro = [max(-32768, min(32767, int(round(w / ex.get("omega_scale_dps", 0.01))))), 0, 0]
         flags = P.SF_IMU_OK
         if self.armed:
             flags |= P.SF_ARMED
@@ -165,6 +174,7 @@ class SimPlant:
             flags |= P.SF_ARMING
         if self.fault_wd:
             flags |= P.SF_WATCHDOG
+        self.last_accel = accel
         return P.StatePacket(self.seq, self.t_us, pot, tuple(gyro), accel, self.esc_us, flags,
                              self.last_cmd_seq)
 
@@ -177,10 +187,13 @@ class SimPlant:
         if (self.th <= self.stop_min and wdot < 0) or (self.th >= self.stop_max and wdot > 0):
             wdot = 0.0  # resting on a mechanical stop: the stop takes the torque
         g, r = 9.80665, a["r_m"]
-        tilt = math.radians(s.get("accel_tilt_deg", 0.0))
+        ext = self.cfg["sensors"].get("imu_processing", "pi") == "external_axes"
+        tilt = 0.0 if ext else math.radians(s.get("accel_tilt_deg", 0.0))
         fr = g * math.sin(self.th + tilt) - r * self.w ** 2
         fn = g * math.cos(self.th + tilt) + r * wdot
         sd = s.get("accel_noise_lsb", 0) + s.get("accel_vib_lsb", 0) * self.q ** 2
+        if ext:
+            sd *= 0.1  # your filter already removed most of the vibration
         out = [0, 0, 0]
         k = a["lsb_per_g"] / g
         out[a["radial_axis"]] = a["radial_sign"] * fr * k

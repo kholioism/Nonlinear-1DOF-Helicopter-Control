@@ -168,11 +168,15 @@ class ControlLoop:
                             c.get("bandwidth"))
             self.log.event(self.t, "ref", {k: v for k, v in c.items() if k != "cmd"})
         elif cmd in ("zero_pot", "zero_angle"):
+            if self.sensors.mode != "pi":
+                return self._msg("Zero angle is off: imu_processing is " + self.sensors.mode + " (your calibration)")
             if st == RUNNING:
                 return self._msg("stop before zeroing the angle")
             self._zero_acc = []
             self._msg(f"zeroing {self.sensors.source} angle: hold the arm horizontal and still")
         elif cmd == "cal_gyro":
+            if self.sensors.mode != "pi":
+                return self._msg("Gyro bias is off: imu_processing is " + self.sensors.mode + " (your calibration)")
             if st == RUNNING:
                 return self._msg("stop before gyro calibration")
             self.sensors.start_bias_calibration()
@@ -325,7 +329,7 @@ class ControlLoop:
                 "dropped": getattr(self.plant, "dropped", 0),
                 "bias_ready": self.sensors.bias_ready, "gyro_bias": self.sensors.gyro_bias,
                 "pot_zero": self.cfg["sensors"]["pot"]["raw_zero"],
-                "angle_source": self.sensors.source,
+                "angle_source": self.sensors.source if self.sensors.mode == "pi" else self.sensors.mode,
                 "accel_zero": self.cfg["sensors"]["accel"]["zero_deg"],
                 "theta_acc": (math.degrees(self.last_meas.theta_acc)
                               if self.last_meas and not math.isnan(self.last_meas.theta_acc) else None),

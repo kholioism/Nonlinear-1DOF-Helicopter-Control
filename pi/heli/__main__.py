@@ -1,7 +1,7 @@
 """Command line entry point.
 
   python -m heli gui  [--sim] [-c config/local.yaml]       web GUI on http://<pi>:8080
-  python -m heli run  [--sim] [-c ...] --ctrl smc --deg -10 --seconds 20 [--mode square --amp 8]
+  python -m heli run  [--sim] [-c ...] --ctrl smc --deg 80 --seconds 20 [--mode square --amp 8]
                                                              headless experiment -> logs/*.csv
   python -m heli monitor [-c ...]                            print raw packets (wiring check)
 """
@@ -93,7 +93,7 @@ def main(argv=None):
     r = sub.add_parser("run")
     _common(r)
     r.add_argument("--ctrl", default="smc")
-    r.add_argument("--deg", type=float, default=-20.0)
+    r.add_argument("--deg", type=float, default=70.0)
     r.add_argument("--mode", default="const", choices=["const", "square", "sine"])
     r.add_argument("--amp", type=float, default=5.0)
     r.add_argument("--period", type=float, default=8.0)

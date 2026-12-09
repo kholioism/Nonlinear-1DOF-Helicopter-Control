@@ -1,19 +1,21 @@
 # 1-DOF Helicopter control framework
 
-The Raspberry Pi 4B runs the SMC, a web GUI and the logging. An STM32 Blue Pill handles the sensors, the ESC and the hard safety limits.
+The STM32 Blue Pill does everything on the rig: MPU6050 reading, gyro calibration, the angle filter (with motor-aware gyro-only fusion), ESC PWM, keypad, LCD and all safety cuts. The Raspberry Pi 4B only computes the SMC from the angle and rate the STM32 sends, and sends back the ESC pulse. It also serves the web GUI and writes the logs.
+
+Angle convention everywhere: **θ = 0° with the arm hanging straight down, 90° = horizontal**, increasing as the propeller end rises. Model: J θ̈ = L·Fmax·q² − Mg·sin θ − b·θ̇.
 
 ```
- ┌──────────────── Raspberry Pi 4B ───────────────────────────────┐        ┌──── STM32F103 Blue Pill ────┐
- │  GUI process (any core)          control process (CPU3, FIFO)  │  UART  │  200 Hz tick                 │
- │  http://pi:8080  ◄─SSE──  Hub ◄── telemetry ── ControlLoop ────┼◄──────►│  pot (PA0, optional)         │
- │  buttons / gains ───────────────► commands ──►  sensors→est.   │ 460800 │  MPU6050 (I²C PB6/PB7)       │
- │                                                 →ref→ctrl→sup. │  COBS  │  ESC PWM 400 Hz (PA8)        │
- │                                                 → logs/*.csv   │  +CRC  │  arming, watchdog, limits    │
- └────────────────────────────────────────────────────────────────┘        └──────────────────────────────┘
+ ┌──────────────── Raspberry Pi 4B ───────────────────────────────┐        ┌──── STM32F103 Blue Pill (main.c) ───┐
+ │  GUI process (any core)          control process (CPU3, FIFO)  │  UART  │  100 Hz tick                         │
+ │  http://pi:8080  ◄─SSE──  Hub ◄── telemetry ── ControlLoop ────┼◄──────►│  MPU6050 (soft I²C PB12/PB13)        │
+ │  buttons / gains ───────────────► commands ──►  θ, θ̇ → SMC     │ 115200 │  bias cal + complementary filter     │
+ │                                                 → supervisor   │  COBS  │  ESC PWM 50 Hz (PA0), keypad, LCD    │
+ │                                                 → logs/*.csv   │  +CRC  │  arming, watchdog, angle limit, *    │
+ └────────────────────────────────────────────────────────────────┘        └──────────────────────────────────────┘
 ```
 
 - **The STM32 sets the timing.** Each state packet triggers exactly one control cycle on the Pi, so Linux jitter delays the computation but never piles up.
-- **The simulated plant uses the same interface as the STM32 link.** It runs your nonlinear model with a deliberate parameter mismatch, adds noise, and copies the firmware's arming and watchdog behaviour. Everything (calibration, estimator, SMC, GUI) can be tested without hardware.
+- **The simulated plant uses the same interface as the STM32 link.** It runs the nonlinear model with a deliberate parameter mismatch and copies the firmware's angle output, arming, watchdog, keypad and PWM ceiling. Everything (SMC, GUI, safety) can be tested without hardware.
 - **Only two dependencies:** `pyserial` and `pyyaml`. The GUI uses the Python standard library and runs in any browser, including on your phone.
 
 ## Layout
@@ -21,7 +23,7 @@ The Raspberry Pi 4B runs the SMC, a web GUI and the logging. An STM32 Blue Pill 
 ```
 pi/heli/protocol.py        packet format (mirrors firmware/include/protocol.h)
 pi/heli/plant.py           SerialPlant (STM32) and SimPlant (model + emulated firmware)
-pi/heli/estimator.py       raw → SI units, complementary filter, motor-speed observer x3
+pi/heli/estimator.py       STM32 θ/θ̇ → SI units (or the Pi-side filter modes), motor-speed observer x3
 pi/heli/controllers/       smc.py (your law), pid.py (baseline), manual.py (open loop)
 pi/heli/reference.py       const/square/sine setpoints + 3rd-order prefilter (r, r', r'', r''')
 pi/heli/runtime.py         control loop + safety state machine
@@ -30,7 +32,7 @@ pi/config/default.yaml     all parameters; put your changes in config/local.yaml
 pi/tools/plot_log.py       plot one or more runs
 pi/tools/fit_static.py     thrust calibration from manual-mode steps
 pi/tests/                  protocol + closed-loop tests (pytest)
-firmware/                  PlatformIO project for the Blue Pill
+firmware/                  bare-metal CMSIS firmware for the Blue Pill (src/main.c)
 docs/protocol.md           wire format and firmware safety rules
 docs/wiring.md             wiring diagram, connection list, power-up checklist
 ```
@@ -41,18 +43,17 @@ docs/wiring.md             wiring diagram, connection list, power-up checklist
 cd pi
 pip install -r requirements.txt
 python -m heli gui --sim                      # open http://localhost:8080
-python -m heli run --sim --deg -10 --mode square --amp 8 --seconds 30   # headless run → logs/
+python -m heli run --sim --deg 70 --mode square --amp 8 --seconds 30   # headless run → logs/
 python tools/plot_log.py logs/<run>.csv
 python -m pytest -q tests
 ```
 
 In the GUI:
 
-1. Wait about 2 s for the gyro bias calibration.
-2. Press **Arm** (2 s ESC arming), then **Start**.
-3. Change the setpoint, the profile or the gains while it runs.
-4. In simulation, use the disturbance slider to push the arm and test robustness.
-5. **Space** (or the red button) disarms at any time.
+1. Press **Arm** (2 s ESC arming), then **Start**.
+2. Change the setpoint, the profile or the gains while it runs.
+3. In simulation, use the disturbance slider to push the arm and test robustness.
+4. **Space** (or the red button) disarms at any time.
 
 ## Raspberry Pi setup (Raspberry Pi OS Bookworm)
 
@@ -73,51 +74,42 @@ In the GUI:
 
 ## Wiring
 
-| Blue Pill | to | note |
-|---|---|---|
-| PA9 (TX) | Pi GPIO15 / pin 10 (RXD) | 3.3 V on both sides, so no level shifter needed |
-| PA10 (RX) | Pi GPIO14 / pin 8 (TXD) | |
-| GND | Pi GND (pin 6) **and** ESC GND | common ground is mandatory |
-| PA0 | pot wiper (optional) | pot ends to 3.3 V and GND (not 5 V) |
-| PB6 / PB7 | MPU6050 SCL / SDA | VCC 3.3 V. Mount the IMU on the arm with one gyro axis along the pivot axis |
-| PA8 | ESC signal | |
-
-Power the Blue Pill from **either** USB, the Pi's 5 V or the ESC's BEC, never two at once.
+See [docs/wiring.md](docs/wiring.md). In short: Pi pin 8 → PA10, pin 10 ← PA9, common GND, Pi 5 V → Blue Pill 5 V; MPU6050 on PB12 (SCL) / PB13 (SDA); ESC signal on PA0; keypad rows PB15/PA8/PA7/PA6 and columns PA5..PA2; LCD on PB5..PB11; armed LED on PB2.
 
 ## Firmware
 
 ```bash
 cd firmware
-pio run -t upload        # ST-Link: SWDIO, SWCLK, GND, 3.3V
+pio run -t upload        # ST-Link: SWDIO, SWCLK, GND (3.3V only if the board is not powered)
 ```
 
-This builds with STM32duino (PlatformIO `framework = arduino`). `src/main.cpp` has been compile-checked against STM32duino cores 2.9, 3.1 and the current main branch, but not yet flashed to a board. If upload stops with an idcode error, the board probably carries a clone chip; see the comment in `platformio.ini`.
+`src/main.c` is bare-metal CMSIS (PlatformIO `framework = cmsis`), built from Khalid's working bench firmware with the Pi link added (USART1 by interrupt, COBS + CRC). It compiles and links with arm-none-eabi-gcc 13 for the STM32F103C8 (about 11 KB flash) but has not yet been flashed to the rig. STM32CubeIDE works too: make an empty STM32F103C8 project and copy `src/main.c` and `include/protocol.h`.
 
-If your ESC only accepts 50 Hz servo PWM, set `ESC_PWM_HZ = 50`. Expect up to 20 ms extra delay in that case.
+Settings at the top of `main.c`: `ANGLE_OFFSET` and `IMU_DIRECTION` (your mounting calibration), `PWM_MIN_US`/`PWM_MAX_US` (1080 / 1250), `ANGLE_LIMIT_MIN_DEG`/`MAX_DEG` (20° / 160°), `MOTOR_ENABLE` (0 = dry run), `LCD_ENABLE`.
 
-## Bring-up checklist (do these in order; propeller OFF until step 6)
+Keypad: **1** asks for 90°, **2** for 70° (the Pi takes it as the setpoint), **\*** stops the motor and latches until **Reset** in the GUI.
 
-1. **Link check:** run `python -m heli monitor`. You should see about 200 packets/s, `crc_err` staying at 0, and flag `0x04` (IMU ok).
-2. **Signs and axes (gyro + accel, the default):** lift the arm by hand. "accel angle" in the GUI must increase, and the gyro on `imu.axis` must go positive. If the angle moves the wrong way or barely moves, fix `sensors.accel.radial_axis/normal_axis` and their signs; if the gyro is reversed, flip `sensors.imu.sign`. The "ω gyro" trace must match the slope of the angle.
-3. **Angle zero:** hold the arm horizontal (spirit level) → **Zero angle** → **Save to config**. This stores the IMU mounting tilt in `sensors.accel.zero_deg`. Measure the pivot-to-IMU distance and set `sensors.accel.r_m`.
-4. **Angle check:** hold the arm at a second measured angle (protractor or phone inclinometer); "accel angle" should agree within about 1°. With a pot instead (`angle_source: pot`, `pot.fitted: true`): zero it the same way and set `deg_per_count = Δdeg / Δcounts`.
-5. **ESC:** in manual mode, raise `u` slowly with the prop off and note the pulse where the motor starts. That value is `esc.us_min`.
-6. **Thrust map (prop on):** keep the GUI open and the kill key ready. In manual mode, step `u` by about 0.02 and wait about 3 s each step. Then run `python tools/fit_static.py logs/<run>_manual.csv`, which gives `Fmax = c·Mg/L`. Update `model.Fmax`.
-7. **Motor τ and damping:** use small manual steps around balance and fit `tau_m` and `b` from the response (compare against `--sim` with your values).
-8. **Set the hard limits:** read "accel angle" just inside each mechanical stop and put those values (minus a few degrees of margin) in `ACC_LIMIT_MIN_DEG/MAX_DEG` in `main.cpp`, then reflash. With a pot, use `USE_POT_LIMIT = true` and `POT_LIMIT_MIN/MAX` instead.
-9. **Closed loop:** start with the SMC at the defaults and `limits.u_max: 0.9`, using small setpoint steps.
+## Bring-up checklist (do these in order; propeller OFF until step 5)
 
-## Using your own IMU calibration and filtering
+1. **Link check:** power up with the arm still (the STM32 calibrates the gyro for about 6 s), then run `python -m heli monitor`. You should see about 100 packets/s, `crc_err` staying at 0, and flag `0x04` (IMU ok).
+2. **Angle check:** with the arm hanging down the GUI shows about 0° (or the lower stop angle); held level it shows 90°. If not, fix `ANGLE_OFFSET` / `IMU_DIRECTION` in `main.c` and reflash. Lift the arm by hand: θ must increase and θ̇ must be positive.
+3. **Keypad:** press 1 and 2 and watch the GUI setpoint follow; press \* and check the GUI shows the keypad stop, then Reset.
+4. **ESC:** in manual mode, raise `u` slowly with the prop off and note the pulse where the motor starts. That value is `esc.us_min` (and `PWM_MIN_US`). `esc.us_max` must stay at or below `PWM_MAX_US` (1250).
+5. **Thrust map (prop on):** keep the GUI open and the kill key ready. In manual mode, step `u` by about 0.02 and wait about 3 s each step. Then run `python tools/fit_static.py logs/<run>_manual.csv`, which fits sin θ = c·u² and gives `Fmax = c·Mg/L` (thrust at `us_max`). Update `model.Fmax`.
+6. **Motor τ and damping:** use small manual steps around balance and fit `tau_m` and `b` from the response (compare against `--sim` with your values).
+7. **Hard limits:** read θ just inside each mechanical stop and put those values (with a few degrees of margin) in `ANGLE_LIMIT_MIN_DEG/MAX_DEG` in `main.c`, then reflash. Set `limits.theta_min_deg/max_deg` on the Pi a little inside them.
+8. **Closed loop:** start with the SMC at the defaults and `limits.u_max: 0.9`, using small setpoint steps around 70–90°.
 
-If you already calibrate and filter the MPU6050 yourself, set `sensors.imu_processing` in `config/local.yaml` so nothing is applied twice:
+## Where the IMU processing runs (`sensors.imu_processing`)
 
-| Your code | Where it goes | Set |
-|---|---|---|
-| Corrects the raw axes (bias, tilt, low-pass) and keeps raw units, 8192 LSB/g and 65.5 LSB/(°/s) | `userImu()` in `firmware/src/main.cpp`, `IMU_OUTPUT_ANGLE = false` | `imu_processing: external_axes`, plus the `sensors.accel` / `sensors.imu` axes and signs |
-| Computes θ and θ̇ itself | `userImu()`, `IMU_OUTPUT_ANGLE = true`; write `accel[0] = θ` in 0.01°, `gyro[0] = θ̇` in 0.01°/s | `imu_processing: external_angle` |
-| Runs on the Pi in Python | `pi/heli/user_imu.py`, `process()` returns `(θ rad, θ̇ rad/s)` | `imu_processing: python` |
+| Mode | What happens |
+|---|---|
+| `external_angle` (default) | the STM32 sends θ (0.01°) and θ̇ (0.01°/s) from `main.c`; the Pi uses them as they are |
+| `pi` | older firmware sending raw MPU6050 axes; the Pi does bias, "Zero angle", centripetal correction and the filter |
+| `external_axes` | raw-unit axes already corrected by your firmware; the Pi only converts them |
+| `python` | your filter in `pi/heli/user_imu.py` returns `(θ rad, θ̇ rad/s)` |
 
-In all three, the Pi skips its gyro-bias step, the "Zero angle" offset, the centripetal correction and the complementary filter, and uses your θ and θ̇ as they are. θ = 0 is horizontal, positive is propeller end up. The motor-speed observer still runs, and the IMU-dropout cut still works on both the Pi and the STM32.
+With `external_angle`, the GUI's "Zero angle" and gyro-bias buttons are disabled because the STM32 owns calibration. The motor-speed observer x3 still runs on the Pi, and both the Pi and the STM32 cut the motor if the IMU drops out.
 
 ## SMC notes (`pi/heli/controllers/smc.py`)
 

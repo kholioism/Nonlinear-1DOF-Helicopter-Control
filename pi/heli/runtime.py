@@ -45,6 +45,7 @@ class ControlLoop:
         self.state = DISARMED
         self.fault_msg = ""
         self.clear_fault_pending = False
+        self._keypad_raw = 0
         self.seq = 0
         self.sent_at = {}
         self.last_t_us = None
@@ -227,7 +228,7 @@ class ControlLoop:
             accel_src = self.sensors.source == "accel"
             if accel_src:
                 if not math.isnan(meas.theta_acc):   # raw accel angle = measured + current offset
-                    self._zero_acc.append(math.degrees(meas.theta_acc) + self.cfg["sensors"]["accel"]["zero_deg"])
+                    self._zero_acc.append(math.degrees(meas.theta_acc) - 90.0 + self.cfg["sensors"]["accel"]["zero_deg"])
             else:
                 self._zero_acc.append(pkt.pot_raw)
             if len(self._zero_acc) >= 200:
@@ -251,7 +252,13 @@ class ControlLoop:
             if self.state != DISARMED:
                 self.fault("STM32 watchdog tripped (commands stopped arriving)")
         if pkt.flags & P.SF_ANGLE_LIMIT and self.state != FAULT and not self.clear_fault_pending:
-            self.fault("STM32 hard angle limit")
+            self.fault("STM32 angle limit / IMU fault (motor cut on the STM32)")
+        if pkt.flags & P.SF_KEY_STOP and self.state != FAULT and not self.clear_fault_pending:
+            self.fault("stopped from keypad * (press Reset to clear)")
+        if self.sensors.mode == "external_angle" and pkt.pot_raw and pkt.pot_raw != self._keypad_raw:
+            self.refgen.set(pkt.pot_raw / 100.0)   # keypad 1 / 2 on the rig sets the setpoint
+            self._msg(f"keypad setpoint {pkt.pot_raw / 100:.0f} deg")
+        self._keypad_raw = pkt.pot_raw
         if self.state == ARMING and armed_hw:
             self.state = ARMED
             self._msg("ESC armed")
@@ -282,7 +289,7 @@ class ControlLoop:
             self.u, self.diag = 0.0, {}
             us = self.cfg["esc"]["us_off"]
         self._send(us)
-        if pkt.flags & P.SF_WATCHDOG == 0 and pkt.flags & P.SF_ANGLE_LIMIT == 0:
+        if pkt.flags & (P.SF_WATCHDOG | P.SF_ANGLE_LIMIT | P.SF_KEY_STOP) == 0:
             self.clear_fault_pending = False
         self.compute_ms = (time.perf_counter() - t0) * 1e3
 

@@ -1,11 +1,15 @@
 """Sliding-mode angle controller - implements the derivation in
 "Advanced Project Closed Loop SMC" (relative degree 3, input-output linearised form).
 
+Angle convention: theta = 0 with the arm hanging straight down, 90 deg = horizontal,
+increasing as the propeller end rises. (The report's angle from horizontal is theta - 90 deg,
+so its cos(theta_report) is sin(theta) here.)
+
     e  = theta - r
     s  = e'' + 2 lam e' + lam^2 e                       (s = (d/dt + lam)^2 e)
-    a  = x2' = (L Fmax x3^2 - Mg cos x1 - b x2) / J     (model angular acceleration)
+    a  = x2' = (L Fmax x3^2 - Mg sin x1 - b x2) / J     (model angular acceleration)
     s' = F(x) + G(x) u
-    F  = -2 L Fmax x3^2/(tau J) + Mg sin(x1) x2/J - b a/J + 2 lam (a - r'') + lam^2 (x2 - r') - r'''
+    F  = -2 L Fmax x3^2/(tau J) - Mg cos(x1) x2/J - b a/J + 2 lam (a - r'') + lam^2 (x2 - r') - r'''
     G  =  2 L Fmax x3 / (tau J)
     u  = -F/G - (k/G) sat(s/phi),   0 <= u <= 1
 
@@ -55,12 +59,12 @@ class SMC(Controller):
         lam, k, phi = g["lam"], g["k"], g["phi"]
         th, w, x3 = x.theta, x.omega, x.x3
 
-        a = (L * Fm * x3 * x3 - Mg * math.cos(th) - b * w) / J
+        a = (L * Fm * x3 * x3 - Mg * math.sin(th) - b * w) / J
         e, ed, edd = th - ref.r, w - ref.rd, a - ref.rdd
         ki = min(g["ki"], 1.9 * lam ** 3)
         s = edd + 2 * lam * ed + lam * lam * e + ki * self.z
 
-        F = (-2 * L * Fm * x3 * x3 / (tau * J) + Mg * math.sin(th) * w / J - b * a / J
+        F = (-2 * L * Fm * x3 * x3 / (tau * J) - Mg * math.cos(th) * w / J - b * a / J
              + 2 * lam * (a - ref.rdd) + lam * lam * (w - ref.rd) - ref.rddd + ki * e)
         G = 2 * L * Fm * max(x3, g["x3_min"]) / (tau * J)
         sw = _sat(s / phi) if phi > 0 else (1.0 if s > 0 else -1.0 if s < 0 else 0.0)

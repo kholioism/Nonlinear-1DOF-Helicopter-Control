@@ -13,19 +13,21 @@ import struct
 from dataclasses import dataclass
 
 # ---------------------------------------------------------------- message types
-MSG_STATE = 0x01    # STM32 -> Pi, every control tick (default 200 Hz)
+MSG_STATE = 0x01    # STM32 -> Pi, every control tick (100 Hz)
 MSG_COMMAND = 0x02  # Pi -> STM32, one reply per state packet
 
 # STATE flags (STM32 -> Pi)
 SF_ARMED = 1 << 0
 SF_WATCHDOG = 1 << 1      # no valid command for WATCHDOG_MS -> motor cut, latched
 SF_IMU_OK = 1 << 2
-SF_ANGLE_LIMIT = 1 << 3   # pot outside firmware hard limits -> motor cut, latched
+SF_ANGLE_LIMIT = 1 << 3   # angle outside firmware hard limits, or IMU lost while armed -> motor cut, latched
 SF_ARMING = 1 << 4        # ESC arming sequence in progress
+SF_KEY_STOP = 1 << 5      # '*' pressed on the rig keypad -> motor cut, latched
+SF_GYRO_ONLY = 1 << 6     # STM32 motor-aware fusion is running on the gyro alone
 
 # COMMAND flags (Pi -> STM32)
 CF_ARM = 1 << 0           # keep high to stay armed; low = disarm immediately
-CF_CLEAR_FAULT = 1 << 1   # clears latched watchdog / angle-limit faults
+CF_CLEAR_FAULT = 1 << 1   # clears latched watchdog / angle-limit / keypad-stop faults
 
 _STATE_FMT = "<BHIH3h3hHBH"   # type seq t_us pot gyro[3] accel[3] esc_us flags cmd_seq_echo
 _CMD_FMT = "<BHHB"            # type seq esc_us flags
@@ -37,9 +39,9 @@ CMD_LEN = struct.calcsize(_CMD_FMT)       # 6
 class StatePacket:
     seq: int
     t_us: int
-    pot_raw: int
-    gyro: tuple   # raw LSB, x y z
-    accel: tuple  # raw LSB, x y z
+    pot_raw: int  # firmware/src/main.c: keypad setpoint request, 0.01 deg (0 = none)
+    gyro: tuple   # main.c: [theta_dot 0.01 deg/s, fusion trust 0..1000, accel clip count]
+    accel: tuple  # main.c: [theta 0.01 deg, accel-only theta 0.01 deg, theta_ddot 0.1 deg/s^2]
     esc_us: int   # pulse width actually being output
     flags: int
     cmd_seq_echo: int  # seq of the last valid command received (for round-trip timing)

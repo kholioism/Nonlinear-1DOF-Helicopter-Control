@@ -1,7 +1,7 @@
 """PID baseline with balancing feed-forward, for comparison against the SMC.
 
     u = u_ff(r) + kp e + ki int(e) - kd (omega - r')      e = r - theta
-    u_ff(r) = sqrt(Mg cos r / (L Fmax))                     (balancing condition, Milestone 1)
+    u_ff(r) = sqrt(Mg sin r / (L Fmax))                     (balancing condition; r = 90 deg horizontal)
 Derivative acts on the gyro rate (no derivative kick). Integrator has anti-windup (clamping).
 """
 from __future__ import annotations
@@ -30,7 +30,7 @@ class PID(Controller):
     def update(self, x: ControllerInput, ref: Reference, dt: float):
         m, g = self.m, self.g
         e = ref.r - x.theta
-        ff = math.sqrt(max(0.0, m["Mg"] * math.cos(ref.r) / (m["L"] * m["Fmax"]))) if g["ff"] else 0.0
+        ff = math.sqrt(max(0.0, m["Mg"] * math.sin(ref.r) / (m["L"] * m["Fmax"]))) if g["ff"] else 0.0
         p = g["kp"] * e
         d = -g["kd"] * (x.omega - ref.rd)
         u_unsat = ff + p + g["ki"] * self.i + d

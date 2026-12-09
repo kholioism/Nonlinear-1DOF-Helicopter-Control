@@ -1,8 +1,8 @@
 """Static thrust calibration from MANUAL-mode logs.
 
 Procedure: select 'manual', Start, raise u in small steps (e.g. 0.02) and let the arm settle
-~3 s at each step. Steady state of the model:  L Fmax u^2 = Mg cos(theta)
-  ->  cos(theta) = c u^2,  c = L Fmax / Mg
+~3 s at each step. Steady state of the model:  L Fmax u^2 = Mg sin(theta)
+  (theta = 0 arm hanging down, 90 deg horizontal)  ->  sin(theta) = c u^2,  c = L Fmax / Mg
 The fit also returns an offset so you can see whether u = 0 really means zero thrust
 (if not, adjust esc.us_min).   Usage: python tools/fit_static.py logs/<run>.csv
 """
@@ -31,7 +31,7 @@ def main():
     if len(pts) < 3:
         raise SystemExit(f"need >= 3 steady points, found {len(pts)}")
     xs = [u * u for u, _ in pts]
-    ys = [math.cos(math.radians(th)) for _, th in pts]
+    ys = [math.sin(math.radians(th)) for _, th in pts]
     n = len(xs)
     mx, my = sum(xs) / n, sum(ys) / n
     c = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sum((x - mx) ** 2 for x in xs)
@@ -39,7 +39,7 @@ def main():
     print(f"{n} steady points (u, theta_deg):")
     for u, th in pts:
         print(f"  u={u:.3f}  theta={th:7.2f}")
-    print(f"\ncos(theta) = {c:.4f} u^2 + {off:+.4f}")
+    print(f"\nsin(theta) = {c:.4f} u^2 + {off:+.4f}")
     print(f"c = L*Fmax/Mg = {c:.4f}   ->  with L, Mg from the model: Fmax = c*Mg/L")
     print("offset far from 0 -> esc.us_min is wrong (motor makes thrust at u=0 or dead zone)")
 

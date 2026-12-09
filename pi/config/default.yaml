@@ -1,6 +1,7 @@
 # 1-DOF helicopter framework configuration.
 # Copy to config/local.yaml and override only what you change:  python -m heli gui -c config/local.yaml
-# Angles in this file are DEGREES unless the key says otherwise. theta = 0 is horizontal, negative = below.
+# Angles in this file are DEGREES unless the key says otherwise.
+# theta = 0 with the arm hanging straight down, 90 = horizontal, increasing as the propeller end rises.
 
 model:            # Milestone 1 parameter set (estimates -> replace with identified values)
   L: 0.72         # m, pivot to propeller
@@ -12,23 +13,24 @@ model:            # Milestone 1 parameter set (estimates -> replace with identif
 
 link:
   port: /dev/serial0      # Pi 4 GPIO14/15 (PL011 after dtoverlay=disable-bt)
-  baud: 460800
+  baud: 115200            # matches UART_BAUD in firmware/src/main.c
   timeout_s: 0.05         # no state packet for this long -> FAULT
 
 sensors:
   # Who calibrates and filters the IMU (see heli/estimator.py):
   #   pi             the Pi does gyro bias, "Zero angle", centripetal correction, complementary filter
   #   external_axes  your firmware code already calibrated + filtered the axes (still raw LSB units)
-  #   external_angle your firmware code sends theta / theta_dot: accel[0] = 0.01 deg, gyro[0] = 0.01 deg/s
+  #   external_angle the STM32 (firmware/src/main.c) calibrates + filters and sends theta / theta_dot:
+  #                  accel[0] = 0.01 deg (9000 = horizontal), gyro[0] = 0.01 deg/s.  DEFAULT: the Pi only runs the SMC.
   #   python         your filter in heli/user_imu.py returns (theta, theta_dot) on the Pi
-  imu_processing: pi
+  imu_processing: external_angle
   external_angle:
     theta_scale_deg: 0.01  # deg per count of accel[0]
     omega_scale_dps: 0.01  # deg/s per count of gyro[0]
   angle_source: accel      # accel: MPU6050 gyro + accelerometer (default) | pot: gyro + pivot potentiometer
   pot:
     fitted: false          # true if a pot is wired to PA0 (optional with angle_source: accel)
-    raw_zero: 32760        # oversampled raw value at theta = 0 (horizontal). Set with GUI "Zero pot".
+    raw_zero: 32760        # oversampled raw value with the arm horizontal (theta = 90). Set with GUI "Zero pot".
     deg_per_count: 0.004120  # 270 deg pot over 0..65520 (16 x 12-bit sum). Calibrate! (see README)
     sign: 1                # flip to -1 if theta increases downward
   imu:
@@ -37,11 +39,11 @@ sensors:
     axis: 1                # gyro axis aligned with the pivot: 0=x 1=y 2=z
     sign: -1               # flip so that gyro rate has the same sign as d(theta)/dt
     lsb_per_dps: 65.5      # MPU6050 at +-500 dps
-    bias_samples: 400      # samples averaged for gyro bias (2 s at 200 Hz), done while disarmed
+    bias_samples: 200      # samples averaged for gyro bias (2 s at 100 Hz), done while disarmed
   accel:
-    radial_axis: 0         # accel axis along the arm, pointing to the motor (reads +g sin theta)
+    radial_axis: 0         # accel axis along the arm, pointing to the motor (reads -g cos theta)
     radial_sign: 1
-    normal_axis: 2         # accel axis normal to the arm, up when horizontal (reads +g cos theta)
+    normal_axis: 2         # accel axis normal to the arm, up when horizontal (reads +g sin theta)
     normal_sign: 1
     lsb_per_g: 8192        # MPU6050 at +-4 g (firmware setting)
     r_m: 0.10              # m, pivot to IMU centre. MEASURE IT: used for centripetal/tangential correction
@@ -59,17 +61,19 @@ estimator:
 esc:
   us_off: 1000             # motor stopped / arming pulse
   us_min: 1080             # pulse where the motor just starts spinning  (u = 0)
-  us_max: 1900             # pulse used as u = 1 (q = 1, thrust = Fmax)
+  us_max: 1250             # pulse used as u = 1 (q = 1, thrust = Fmax). Must not exceed PWM_MAX_US
+                           # in firmware/src/main.c (1250); the STM32 clamps anything above it.
+                           # Fmax in model: is the thrust at THIS pulse; re-identify it (tools/fit_static.py).
   # Linear u -> pulse map. Replace with a measured table after thrust calibration.
 
 limits:
-  theta_max_deg: 45        # above -> FAULT (motor cut)
-  theta_min_deg: -60
+  theta_max_deg: 135       # above -> FAULT (motor cut)
+  theta_min_deg: 30
   u_max: 1.0
 
 reference:
   bandwidth_rad_s: 2.0     # 3rd-order prefilter on setpoint steps -> smooth r, r', r'', r'''
-  default_deg: -20
+  default_deg: 70
 
 controller: smc            # controller active at start-up: smc | pid | manual
 
@@ -98,11 +102,11 @@ gui:
 
 sim:                       # used only with --sim
   realtime: true
-  rate_hz: 200
+  rate_hz: 100             # same as SAMPLE_HZ in firmware/src/main.c
   arm_time_s: 2.0
-  theta0_deg: -50          # arm resting on the lower stop
-  stop_min_deg: -50
-  stop_max_deg: 50
+  theta0_deg: 40           # arm resting on the lower stop
+  stop_min_deg: 40
+  stop_max_deg: 140
   pot_noise_counts: 15
   gyro_noise_lsb: 8
   gyro_bias_lsb: 25

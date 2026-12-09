@@ -61,7 +61,7 @@ class SerialPlant:
 class SimPlant:
     """Nonlinear 1-DOF helicopter + emulated STM32 firmware."""
 
-    WATCHDOG_TICKS = 20  # 100 ms at 200 Hz, same as firmware
+    PWM_MAX_US = 1250  # firmware hard ceiling (PWM_MAX_US in firmware/src/main.c)
 
     def __init__(self, cfg: dict, realtime: bool | None = None, seed: int = 1):
         s = cfg["sim"]
@@ -90,6 +90,7 @@ class SimPlant:
         self.arm_ticks_needed = int(s["arm_time_s"] / self.dt)
         self.fault_wd = False
         self.ticks_since_cmd = 0
+        self.watchdog_ticks = max(1, round(0.1 / self.dt))  # WATCHDOG_MS = 100 in firmware
         self.last_cmd_seq = 0
         self.gyro_bias = s["gyro_bias_lsb"]
         if cfg["sensors"].get("imu_processing", "pi") == "external_axes":
@@ -97,6 +98,8 @@ class SimPlant:
         self._next_wall = time.monotonic()
         self.crc_errors = 0
         self.dropped = 0
+        self.keypad_deg = 0.0   # emulated keypad setpoint request (1 -> 90, 2 -> 70)
+        self.key_stop = False   # emulated '*' press
         self.disturbance = 0.0  # N m, can be poked from the GUI for robustness tests
 
     # --- what the ESC does to a pulse width -> commanded normalised speed
@@ -109,7 +112,7 @@ class SimPlant:
     def _deriv(self, th, w, q, u):
         p = self.p
         dth = w
-        dw = (p["L"] * p["Fmax"] * q * q - p["Mg"] * math.cos(th) - p["b"] * w + self.disturbance) / p["J"]
+        dw = (p["L"] * p["Fmax"] * q * q - p["Mg"] * math.sin(th) - p["b"] * w + self.disturbance) / p["J"]
         dq = (u - q) / p["tau_m"]
         return dth, dw, dq
 
@@ -141,14 +144,14 @@ class SimPlant:
                 self._next_wall = time.monotonic()
         # firmware: watchdog
         self.ticks_since_cmd += 1
-        if self.armed and self.ticks_since_cmd > self.WATCHDOG_TICKS:
+        if self.armed and self.ticks_since_cmd > self.watchdog_ticks:
             self.fault_wd, self.armed, self.esc_us = True, False, self.esc["us_off"]
         # actuator + physics over one tick
         self._physics(self._us_to_u(self.esc_us) if self.armed else 0.0)
         self.t_us = (self.t_us + int(self.dt * 1e6)) & 0xFFFFFFFF
         self.seq = (self.seq + 1) & 0xFFFF
         # sensors in raw units (inverse of the calibration in sensors.py)
-        deg = math.degrees(self.th)
+        deg = math.degrees(self.th) - 90.0   # pot raw_zero is the horizontal (90 deg) reading
         pot = self.pot["raw_zero"] + self.pot["sign"] * deg / self.pot["deg_per_count"]
         pot = int(round(pot + self.rng.gauss(0, self.cfg["sim"]["pot_noise_counts"])))
         pot = max(0, min(65520, pot))
@@ -160,14 +163,23 @@ class SimPlant:
                 gyro[i] = int(self.rng.gauss(0, self.cfg["sim"]["gyro_noise_lsb"]))
         gyro = [max(-32768, min(32767, v)) for v in gyro]
         accel = self._accel()
+        flags_extra = 0
         mode = self.cfg["sensors"].get("imu_processing", "pi")
-        if mode == "external_angle":   # emulate userImu() in the firmware sending theta / theta_dot
+        if mode == "external_angle":   # emulate firmware/src/main.c: fused theta / theta_dot from the STM32
             ex = self.cfg["sensors"].get("external_angle", {})
             th = math.degrees(self.th) + self.rng.gauss(0, 0.1)
             w = math.degrees(self.w) + self.rng.gauss(0, 0.2)
-            accel = (int(round(th / ex.get("theta_scale_deg", 0.01))), 0, 0)
-            gyro = [max(-32768, min(32767, int(round(w / ex.get("omega_scale_dps", 0.01))))), 0, 0]
-        flags = P.SF_IMU_OK
+            gyro_only = self.armed and self.esc_us > self.esc["us_off"]
+            th_acc = math.degrees(self.th) + self.rng.gauss(0, 0.3 + 3.0 * self.q ** 2)
+            accel = (int(round(th / ex.get("theta_scale_deg", 0.01))), int(round(th_acc * 100)), 0)
+            gyro = [max(-32768, min(32767, int(round(w / ex.get("omega_scale_dps", 0.01))))),
+                    0 if gyro_only else 1000, 0]
+            pot = int(self.keypad_deg * 100)
+            if gyro_only:
+                flags_extra |= P.SF_GYRO_ONLY
+        flags = P.SF_IMU_OK | flags_extra
+        if self.key_stop:
+            flags |= P.SF_KEY_STOP
         if self.armed:
             flags |= P.SF_ARMED
         if self.arming_ticks:
@@ -189,8 +201,9 @@ class SimPlant:
         g, r = 9.80665, a["r_m"]
         ext = self.cfg["sensors"].get("imu_processing", "pi") == "external_axes"
         tilt = 0.0 if ext else math.radians(s.get("accel_tilt_deg", 0.0))
-        fr = g * math.sin(self.th + tilt) - r * self.w ** 2
-        fn = g * math.cos(self.th + tilt) + r * wdot
+        el = self.th - math.pi / 2 + tilt     # arm elevation from horizontal
+        fr = g * math.sin(el) - r * self.w ** 2
+        fn = g * math.cos(el) + r * wdot
         sd = s.get("accel_noise_lsb", 0) + s.get("accel_vib_lsb", 0) * self.q ** 2
         if ext:
             sd *= 0.1  # your filter already removed most of the vibration
@@ -201,12 +214,13 @@ class SimPlant:
         return tuple(max(-32768, min(32767, int(round(v + self.rng.gauss(0, sd))))) for v in out)
 
     def send_command(self, cmd: P.CommandPacket) -> None:
-        # firmware command handling (mirrors firmware/src/main.cpp)
+        # firmware command handling (mirrors handle_command() in firmware/src/main.c)
         self.ticks_since_cmd = 0
         self.last_cmd_seq = cmd.seq
         if cmd.flags & P.CF_CLEAR_FAULT:
             self.fault_wd = False
-        if not (cmd.flags & P.CF_ARM) or self.fault_wd:
+            self.key_stop = False
+        if not (cmd.flags & P.CF_ARM) or self.fault_wd or self.key_stop:
             self.armed, self.arming_ticks, self.esc_us = False, 0, self.esc["us_off"]
             return
         if not self.armed:
@@ -215,7 +229,15 @@ class SimPlant:
             if self.arming_ticks >= self.arm_ticks_needed:
                 self.armed, self.arming_ticks = True, 0
             return
-        self.esc_us = max(self.esc["us_off"], min(2000, cmd.esc_us))
+        self.esc_us = max(self.esc["us_off"], min(self.PWM_MAX_US, cmd.esc_us))
+
+    def press_key(self, key: str) -> None:
+        """Emulate the rig keypad: '1' -> 90 deg, '2' -> 70 deg, '*' -> latched stop."""
+        if key == "*":
+            self.key_stop = True
+            self.armed, self.arming_ticks, self.esc_us = False, 0, self.esc["us_off"]
+        elif key in ("1", "2") and not self.key_stop:
+            self.keypad_deg = 90.0 if key == "1" else 70.0
 
     def close(self) -> None:
         pass

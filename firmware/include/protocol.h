@@ -3,6 +3,9 @@
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
+#ifndef __cplusplus
+#include <assert.h>   /* static_assert in C11 */
+#endif
 
 #define MSG_STATE   0x01
 #define MSG_COMMAND 0x02
@@ -13,6 +16,8 @@
 #define SF_IMU_OK      (1u << 2)
 #define SF_ANGLE_LIMIT (1u << 3)
 #define SF_ARMING      (1u << 4)
+#define SF_KEY_STOP    (1u << 5)   /* '*' pressed on the keypad: motor stopped, latched */
+#define SF_GYRO_ONLY   (1u << 6)   /* motor-aware fusion is running on the gyro alone */
 // COMMAND flags
 #define CF_ARM         (1u << 0)
 #define CF_CLEAR_FAULT (1u << 1)
@@ -22,9 +27,12 @@ typedef struct {
   uint8_t  type;        // MSG_STATE
   uint16_t seq;
   uint32_t t_us;
-  uint16_t pot_raw;     // sum of 16 x 12-bit ADC samples, 0..65520
-  int16_t  gyro[3];     // MPU6050 raw, +-500 dps (65.5 LSB per deg/s)
-  int16_t  accel[3];    // MPU6050 raw, +-4 g (8192 LSB per g)
+  // Field use in firmware/src/main.c (all calibration and filtering done on the STM32).
+  // Angles: 0 = arm hanging straight down, 9000 = horizontal (0.01 deg units).
+  uint16_t pot_raw;     // keypad setpoint request in 0.01 deg (key 1 = 9000, key 2 = 7000), 0 = none
+  int16_t  gyro[3];     // [0] theta_dot 0.01 deg/s (filtered), [1] fusion trust 0..1000, [2] accel clip count
+  int16_t  accel[3];    // [0] theta 0.01 deg (fused), [1] accelerometer-only theta 0.01 deg,
+                        // [2] theta_ddot 0.1 deg/s^2
   uint16_t esc_us;      // pulse width being output now
   uint8_t  flags;
   uint16_t cmd_seq_echo;

@@ -1,6 +1,8 @@
 """Raw sensor conversion and state estimation.
 
 States the SMC needs:  x1 = theta, x2 = theta_dot, x3 = q (motor speed, NOT measured)
+Angle convention: theta = 0 with the arm hanging straight down, 90 deg = horizontal,
+increasing as the propeller end rises.
   * theta     : complementary filter. The absolute (low-frequency) reference is either
                 the MPU6050 accelerometer (sensors.angle_source: accel, the default) or
                 the pivot potentiometer (angle_source: pot). The integrated gyro carries
@@ -10,12 +12,12 @@ States the SMC needs:  x1 = theta, x2 = theta_dot, x3 = q (motor speed, NOT meas
                 driven by the command the STM32 reports it actually applied
 
 Accelerometer angle. An accelerometer at distance r from the pivot on the arm measures
-specific force; with theta from horizontal (positive = propeller end up):
-    f_r = g sin(theta) - r omega^2        (axis along the arm, pointing to the motor)
-    f_n = g cos(theta) + r omega_dot      (axis normal to the arm, pointing up at theta = 0)
-so  theta_acc = atan2(f_r + r omega^2, f_n - r omega_dot) - zero_offset.
+specific force; with e = theta - 90 deg the elevation above horizontal:
+    f_r = g sin(e) = -g cos(theta) - r omega^2   (axis along the arm, pointing to the motor)
+    f_n = g cos(e) =  g sin(theta) + r omega_dot (axis normal to the arm, up when horizontal)
+so  theta_acc = 90 deg + atan2(f_r + r omega^2, f_n - r omega_dot) - zero_offset.
 The centripetal term uses the gyro; the tangential term uses a low-passed gyro derivative.
-Observability (gyro + f_r): det O = -2 g kF x3 cos(theta) != 0 for q > 0, |theta| < 90 deg.
+Observability (gyro + f_r): det O = -2 g kF x3 sin(theta) != 0 for q > 0, 0 < theta < 180 deg.
 
 Your own IMU calibration/filtering (sensors.imu_processing):
   pi              default: the Pi does gyro bias, "Zero angle" offset, centripetal/tangential
@@ -24,8 +26,8 @@ Your own IMU calibration/filtering (sensors.imu_processing):
                   in raw units (8192 LSB/g, 65.5 LSB/(deg/s)). Pi only converts units:
                   theta = atan2(f_r, f_n), theta_dot = gyro. No bias, zero, correction or filter.
   external_angle  your firmware code computes theta and theta_dot itself and sends them in the
-                  STATE packet: accel[0] = theta in 0.01 deg, gyro[0] = theta_dot in 0.01 deg/s
-                  (see userImu() in firmware/src/main.cpp). Pi uses them as they are.
+                  STATE packet: accel[0] = theta in 0.01 deg (9000 = horizontal), gyro[0] = theta_dot in 0.01 deg/s
+                  (firmware/src/main.c, the default). Pi uses them as they are.
   python          your filter runs on the Pi: heli/user_imu.py process() gets the raw axes and
                   returns (theta_rad, theta_dot_rad_s). Pi uses them as they are.
 In every mode the q observer still runs, and the IMU_OK flag still drives the dropout cut.
@@ -90,7 +92,7 @@ class SensorModel:
         return self.bias_ready
 
     def accel_angle_raw(self, pkt, omega: float, alpha: float) -> float:
-        """Accelerometer angle before the zero offset, in rad."""
+        """Accelerometer elevation above horizontal, before the zero offset, in rad."""
         a = self.cfg["sensors"]["accel"]
         fr = a["radial_sign"] * pkt.accel[a["radial_axis"]] / a["lsb_per_g"] * G
         fn = a["normal_sign"] * pkt.accel[a["normal_axis"]] / a["lsb_per_g"] * G
@@ -114,11 +116,11 @@ class SensorModel:
             th, w = self._user.process(tuple(pkt.accel), tuple(pkt.gyro), dt)
         else:  # external_axes: unit conversion only
             a, imu = s["accel"], s["imu"]
-            th = math.atan2(a["radial_sign"] * pkt.accel[a["radial_axis"]],
-                            a["normal_sign"] * pkt.accel[a["normal_axis"]])
+            th = math.pi / 2 + math.atan2(a["radial_sign"] * pkt.accel[a["radial_axis"]],
+                                          a["normal_sign"] * pkt.accel[a["normal_axis"]])
             w = imu["sign"] * math.radians(pkt.gyro[imu["axis"]] / imu["lsb_per_dps"])
         pot = s["pot"]
-        th_pot = math.radians(pot["sign"] * (pkt.pot_raw - pot["raw_zero"]) * pot["deg_per_count"]) \
+        th_pot = math.radians(90.0 + pot["sign"] * (pkt.pot_raw - pot["raw_zero"]) * pot["deg_per_count"]) \
             if pot.get("fitted", False) else nan
         return Measurement(th, w, th_pot, th, pkt.pot_raw, pkt.gyro[0], direct=True)
 
@@ -134,10 +136,10 @@ class SensorModel:
             self._alpha += k * ((w - self._omega_prev) / dt - self._alpha)
         self._omega_prev = w
 
-        th_pot = math.radians(pot["sign"] * (pkt.pot_raw - pot["raw_zero"]) * pot["deg_per_count"]) \
+        th_pot = math.radians(90.0 + pot["sign"] * (pkt.pot_raw - pot["raw_zero"]) * pot["deg_per_count"]) \
             if pot.get("fitted", True) else float("nan")
         imu_ok = bool(pkt.flags & 0x04)
-        th_acc = self.accel_angle_raw(pkt, w, self._alpha) - math.radians(acc["zero_deg"]) \
+        th_acc = math.pi / 2 + self.accel_angle_raw(pkt, w, self._alpha) - math.radians(acc["zero_deg"]) \
             if imu_ok else float("nan")
         th_abs = th_acc if self.source == "accel" else th_pot
         return Measurement(th_abs, w, th_pot, th_acc, pkt.pot_raw, graw)

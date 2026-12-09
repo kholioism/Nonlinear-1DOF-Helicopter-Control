@@ -184,3 +184,19 @@ def test_stm32_clamps_pulse_to_pwm_max():
     loop = make("manual")
     loop.plant.send_command(P.CommandPacket(999, 1900, P.CF_ARM))   # a bad command from the Pi
     assert loop.plant.esc_us == 1250                                 # firmware PWM_MAX_US
+
+
+def test_measured_acceleration_fixes_stall_from_wrong_fmax():
+    """Rig case 9 Dec: model Fmax 5.9 vs real ~3.8 N. Model-only e'' cancels k and the arm stalls
+    near 68 deg; with the STM32's measured theta'' (acc_meas = 1) it reaches the setpoint."""
+    def run(acc_meas):
+        cfg_sim = dict(load_config()["sim"], realtime=False, mismatch={"Fmax": 3.78 / 5.9})
+        loop = make("smc", model={"Fmax": 5.9}, esc={"us_max": 1300}, sim=cfg_sim,
+                    reference={"bandwidth_rad_s": 0.7})
+        loop.handle({"cmd": "set_params", "name": "smc", "params": {"k": 40, "acc_meas": acc_meas}})
+        loop.handle({"cmd": "ref", "deg": 90})
+        loop.handle({"cmd": "start"})
+        run_for(loop, 25)
+        return math.degrees(loop.plant.th)
+    assert run(0.0) < 75                 # reproduces the stall
+    assert abs(run(1.0) - 90) < 1.5      # measured theta'' reaches 90 deg

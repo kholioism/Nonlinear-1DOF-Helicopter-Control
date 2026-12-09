@@ -49,6 +49,7 @@ class Measurement:
     pot_raw: int
     gyro_raw: int
     direct: bool = False  # theta_abs / omega_gyro are final (external filter): no complementary filter
+    alpha: float = float("nan")  # rad/s^2, measured angular acceleration (external_angle: from the STM32)
 
 
 class SensorModel:
@@ -106,12 +107,14 @@ class SensorModel:
         s = self.cfg["sensors"]
         imu_ok = bool(pkt.flags & 0x04)
         nan = float("nan")
+        alpha = nan
         if not imu_ok:
             th, w = nan, 0.0
         elif self.mode == "external_angle":
             ex = s.get("external_angle", {})
             th = math.radians(pkt.accel[0] * ex.get("theta_scale_deg", 0.01))
             w = math.radians(pkt.gyro[0] * ex.get("omega_scale_dps", 0.01))
+            alpha = math.radians(pkt.accel[2] * ex.get("alpha_scale_dps2", 0.1))   # main.c: theta_ddot
         elif self.mode == "python":
             th, w = self._user.process(tuple(pkt.accel), tuple(pkt.gyro), dt)
         else:  # external_axes: unit conversion only
@@ -122,7 +125,7 @@ class SensorModel:
         pot = s["pot"]
         th_pot = math.radians(90.0 + pot["sign"] * (pkt.pot_raw - pot["raw_zero"]) * pot["deg_per_count"]) \
             if pot.get("fitted", False) else nan
-        return Measurement(th, w, th_pot, th, pkt.pot_raw, pkt.gyro[0], direct=True)
+        return Measurement(th, w, th_pot, th, pkt.pot_raw, pkt.gyro[0], direct=True, alpha=alpha)
 
     def convert(self, pkt, dt: float = 0.005) -> Measurement:
         if self.mode != "pi":
@@ -151,6 +154,7 @@ class Estimator:
         self.theta = None
         self.omega = 0.0
         self.x3 = 0.0
+        self.alpha = float("nan")   # measured theta_ddot (rad/s^2), nan if the sensor mode has none
         self._abs_prev = None
         self._dabs = 0.0
 
@@ -163,6 +167,7 @@ class Estimator:
         e = self.cfg["estimator"]
         tau_m = self.cfg["model"]["tau_m"]
         th_abs = m.theta_abs
+        self.alpha = m.alpha
         if m.direct and not math.isnan(th_abs):   # external filter: use its output as it is
             self.theta, self.omega = th_abs, m.omega_gyro
         elif math.isnan(th_abs):          # absolute sensor missing this tick: coast on the gyro

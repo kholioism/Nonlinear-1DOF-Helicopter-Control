@@ -278,7 +278,7 @@ class ControlLoop:
         # ---- control
         if self.state == RUNNING:
             self.ref = self.refgen.update(dt)
-            x = ControllerInput(self.est.theta, self.est.omega, self.est.x3, self.u)
+            x = ControllerInput(self.est.theta, self.est.omega, self.est.x3, self.u, self.est.alpha)
             u, self.diag = self.ctrl.update(x, self.ref, dt)
             self.u = min(u, lim["u_max"])
             us = self._u_to_us(self.u)

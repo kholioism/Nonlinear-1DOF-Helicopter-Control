@@ -24,6 +24,9 @@ Practical additions (all tunable; with ki = 0 and phi = 0 you get exactly the re
            Stable surface needs ki < 2 lam^3 (Routh). Adds ki*e to F.
   phi    : boundary layer, sat(s/phi) instead of sgn(s) -> no chattering on the ESC
   x3_min : G -> 0 as x3 -> 0 (loss of controllability, see report p.5); G uses max(x3, x3_min)
+  acc_meas: 0..1 weight of the MEASURED theta'' (STM32 sends it in external_angle mode) against the
+           model a(x). 1 = use the measurement: a wrong Fmax/J/Mg no longer biases e'' and s, which
+           otherwise can cancel k and stall the arm below the setpoint. 0 = report's model-only law.
 """
 from __future__ import annotations
 
@@ -44,6 +47,7 @@ class SMC(Controller):
         "phi": (4.0, 0.0, 100.0, 0.1, "boundary layer width on s (0 = pure sign, chatters)"),
         "ki": (8.0, 0.0, 200.0, 0.1, "integral term in s (0 = report's surface), keep < 2 lam^3"),
         "x3_min": (0.25, 0.05, 0.9, 0.01, "clamp of motor-speed estimate inside G(x)"),
+        "acc_meas": (1.0, 0.0, 1.0, 0.05, "weight of measured theta'' from the STM32 (0 = model only)"),
     }
 
     def __init__(self, model, gains=None):
@@ -60,6 +64,9 @@ class SMC(Controller):
         th, w, x3 = x.theta, x.omega, x.x3
 
         a = (L * Fm * x3 * x3 - Mg * math.sin(th) - b * w) / J
+        wm = g.get("acc_meas", 0.0)
+        if wm > 0 and math.isfinite(x.alpha):   # measured theta'' removes the model bias from e''
+            a = wm * x.alpha + (1 - wm) * a
         e, ed, edd = th - ref.r, w - ref.rd, a - ref.rdd
         ki = min(g["ki"], 1.9 * lam ** 3)
         s = edd + 2 * lam * ed + lam * lam * e + ki * self.z

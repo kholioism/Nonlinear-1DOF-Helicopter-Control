@@ -21,6 +21,7 @@ class ControllerInput:
     omega: float      # rad/s
     x3: float         # estimated normalised motor speed
     u_prev: float     # last command sent
+    alpha: float = float("nan")  # measured theta_ddot (rad/s^2) if available, else nan
 
 
 @dataclass

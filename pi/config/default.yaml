@@ -27,6 +27,7 @@ sensors:
   external_angle:
     theta_scale_deg: 0.01  # deg per count of accel[0]
     omega_scale_dps: 0.01  # deg/s per count of gyro[0]
+    alpha_scale_dps2: 0.1  # deg/s^2 per count of accel[2] (theta_ddot, used by smc acc_meas)
   angle_source: accel      # accel: MPU6050 gyro + accelerometer (default) | pot: gyro + pivot potentiometer
   pot:
     fitted: false          # true if a pot is wired to PA0 (optional with angle_source: accel)
@@ -84,6 +85,7 @@ controllers:               # initial gains; all of these are live-tunable in the
     phi: 4.0               # boundary layer width (rad/s^2); 0 -> pure sign()
     ki: 8.0                # integral term in s (0 = report's surface); keep < 2 lam^3
     x3_min: 0.25           # lower clamp on motor-speed estimate (G(x) -> 0 at q = 0)
+    acc_meas: 1.0          # 1 = use the STM32's measured theta'' instead of the model's (robust to Fmax error)
   pid:
     kp: 1.2
     ki: 0.6

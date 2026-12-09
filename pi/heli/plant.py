@@ -98,6 +98,7 @@ class SimPlant:
         self._next_wall = time.monotonic()
         self.crc_errors = 0
         self.dropped = 0
+        self._alpha_f = 0.0     # emulated STM32 theta_ddot filter state (deg/s^2)
         self.keypad_deg = 0.0   # emulated keypad setpoint request (1 -> 90, 2 -> 70)
         self.key_stop = False   # emulated '*' press
         self.disturbance = 0.0  # N m, can be poked from the GUI for robustness tests
@@ -171,7 +172,15 @@ class SimPlant:
             w = math.degrees(self.w) + self.rng.gauss(0, 0.2)
             gyro_only = self.armed and self.esc_us > self.esc["us_off"]
             th_acc = math.degrees(self.th) + self.rng.gauss(0, 0.3 + 3.0 * self.q ** 2)
-            accel = (int(round(th / ex.get("theta_scale_deg", 0.01))), int(round(th_acc * 100)), 0)
+            # theta_ddot as main.c makes it: low-passed derivative of the low-passed gyro rate
+            u_now = self._us_to_u(self.esc_us) if self.armed else 0.0
+            wdot = self._deriv(self.th, self.w, self.q, u_now)[1]
+            if (self.th <= self.stop_min and wdot < 0) or (self.th >= self.stop_max and wdot > 0):
+                wdot = 0.0
+            k = self.dt / (0.08 + self.dt)
+            self._alpha_f += k * (math.degrees(wdot) + self.rng.gauss(0, 15.0) - self._alpha_f)
+            accel = (int(round(th / ex.get("theta_scale_deg", 0.01))), int(round(th_acc * 100)),
+                     max(-32768, min(32767, int(round(self._alpha_f * 10)))))
             gyro = [max(-32768, min(32767, int(round(w / ex.get("omega_scale_dps", 0.01))))),
                     0 if gyro_only else 1000, 0]
             pot = int(self.keypad_deg * 100)

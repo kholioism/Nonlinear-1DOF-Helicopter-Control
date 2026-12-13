@@ -45,11 +45,11 @@
 #define LCD_RW (1U << 6)
 #define LCD_EN (1U << 7)
 #define LCD_DATA (0xFU << 8)
-#define LCD_ENABLE 0          /* 0 if the LCD is disconnected or unreliable. */
+#define LCD_ENABLE 1          /* 0 if the LCD is disconnected or unreliable. */
 #define MOTOR_ENABLE 1        /* 0 = dry run (no pulses at all); 1 = drive the ESC. */
 #define ESC_IDLE_US 1000U
 #define PWM_MIN_US 1080       /* first spin; the Pi maps u = 0 here (esc.us_min) */
-#define PWM_MAX_US 1250       /* hard ceiling enforced here; the Pi maps u = 1 here (esc.us_max) */
+#define PWM_MAX_US 1350       /* hard ceiling enforced here; the Pi maps u = 1 here (esc.us_max) */
 #define SAMPLE_HZ 100U
 #define GYRO_FILTER_TAU 0.03f /* seconds; start with mild smoothing */
 #define GYRO_CAL_SAMPLES 500U

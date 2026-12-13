@@ -14,7 +14,7 @@ The STM32 does all sensing, filtering and safety; the Pi only computes the SMC.
                                  GND ─────────────────────────────  MPU6050 GND, AD0
                                  PB12 SCL ────────────────────────► MPU6050 SCL   (software I2C)
                                  PB13 SDA ◄──────────────────────►  MPU6050 SDA
-                                 PA0 TIM2_CH1 ────────────────────► ESC signal (50 Hz, 1000–1250 µs)
+                                 PA0 TIM2_CH1 ────────────────────► ESC signal (50 Hz, 1000–1350 µs)
                                  GND ─────────────────────────────  ESC signal GND
                                  PB15 PA8 PA7 PA6 ────────────────► keypad rows R1..R4
                                  PA5  PA4 PA3 PA2 ◄──────────────── keypad columns C1..C4
@@ -38,7 +38,7 @@ The STM32 does all sensing, filtering and safety; the Pi only computes the SMC.
 | Pi pin 10 (GPIO15 RXD) | Blue Pill PA9 (TX) | UART STM32 → Pi |
 | Blue Pill 3V3 / GND | MPU6050 VCC / GND (AD0 to GND → address 0x68) | IMU power |
 | Blue Pill PB12 / PB13 | MPU6050 SCL / SDA | software I²C (open drain) |
-| Blue Pill PA0 | ESC signal | TIM2 PWM, 50 Hz, 1000 µs idle, 1250 µs ceiling |
+| Blue Pill PA0 | ESC signal | TIM2 PWM, 50 Hz, 1000 µs idle, 1350 µs ceiling |
 | Blue Pill PB15, PA8, PA7, PA6 | keypad R1, R2, R3, R4 | rows (open drain) |
 | Blue Pill PA5, PA4, PA3, PA2 | keypad C1, C2, C3, C4 | columns (pull-up) |
 | Blue Pill PB5..PB11 | LCD RS, RW, EN, D4..D7 | optional, `LCD_ENABLE 1` |

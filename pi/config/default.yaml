@@ -63,7 +63,7 @@ esc:
   us_off: 1000             # motor stopped / arming pulse
   us_min: 1080             # pulse where the motor just starts spinning  (u = 0)
   us_max: 1250             # pulse used as u = 1 (q = 1, thrust = Fmax). Must not exceed PWM_MAX_US
-                           # in firmware/src/main.c (1250); the STM32 clamps anything above it.
+                           # in firmware/src/main.c (1350); the STM32 clamps anything above it.
                            # Fmax in model: is the thrust at THIS pulse; re-identify it (tools/fit_static.py).
   # Linear u -> pulse map. Replace with a measured table after thrust calibration.
 

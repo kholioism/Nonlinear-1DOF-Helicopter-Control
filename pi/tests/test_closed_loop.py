@@ -183,7 +183,7 @@ def test_stm32_clamps_pulse_to_pwm_max():
     from heli import protocol as P
     loop = make("manual")
     loop.plant.send_command(P.CommandPacket(999, 1900, P.CF_ARM))   # a bad command from the Pi
-    assert loop.plant.esc_us == 1250                                 # firmware PWM_MAX_US
+    assert loop.plant.esc_us == 1350                                 # firmware PWM_MAX_US
 
 
 def test_measured_acceleration_fixes_stall_from_wrong_fmax():

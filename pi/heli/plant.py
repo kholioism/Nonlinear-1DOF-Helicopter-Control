@@ -61,7 +61,7 @@ class SerialPlant:
 class SimPlant:
     """Nonlinear 1-DOF helicopter + emulated STM32 firmware."""
 
-    PWM_MAX_US = 1250  # firmware hard ceiling (PWM_MAX_US in firmware/src/main.c)
+    PWM_MAX_US = 1350  # firmware hard ceiling (PWM_MAX_US in firmware/src/main.c)
 
     def __init__(self, cfg: dict, realtime: bool | None = None, seed: int = 1):
         s = cfg["sim"]

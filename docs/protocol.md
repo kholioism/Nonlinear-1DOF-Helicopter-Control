@@ -46,7 +46,7 @@ The STM32 is the clock. Every 10 ms (100 Hz) it samples the IMU and sends one **
 |---|---|---|---|
 | 0 | u8 | type | 0x02 |
 | 1 | u16 | seq | |
-| 3 | u16 | esc_us | used only while armed; clamped to 1000…1250 (`PWM_MAX_US`) |
+| 3 | u16 | esc_us | used only while armed; clamped to 1000…1350 (`PWM_MAX_US`) |
 | 5 | u8 | flags | bit0 ARM (hold high to stay armed), bit1 CLEAR_FAULT |
 
 ## Firmware safety rules (enforced on the STM32, regardless of the Pi)

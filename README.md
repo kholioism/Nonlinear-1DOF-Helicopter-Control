@@ -85,7 +85,7 @@ pio run -t upload        # ST-Link: SWDIO, SWCLK, GND (3.3V only if the board is
 
 `src/main.c` is bare-metal CMSIS (PlatformIO `framework = cmsis`), built from Khalid's working bench firmware with the Pi link added (USART1 by interrupt, COBS + CRC). It compiles and links with arm-none-eabi-gcc 13 for the STM32F103C8 (about 11 KB flash) but has not yet been flashed to the rig. STM32CubeIDE works too: make an empty STM32F103C8 project and copy `src/main.c` and `include/protocol.h`.
 
-Settings at the top of `main.c`: `ANGLE_OFFSET` and `IMU_DIRECTION` (your mounting calibration), `PWM_MIN_US`/`PWM_MAX_US` (1080 / 1250), `ANGLE_LIMIT_MIN_DEG`/`MAX_DEG` (20° / 160°), `MOTOR_ENABLE` (0 = dry run), `LCD_ENABLE`.
+Settings at the top of `main.c`: `ANGLE_OFFSET` and `IMU_DIRECTION` (your mounting calibration), `PWM_MIN_US`/`PWM_MAX_US` (1080 / 1350), `ANGLE_LIMIT_MIN_DEG`/`MAX_DEG` (20° / 160°), `MOTOR_ENABLE` (0 = dry run), `LCD_ENABLE`.
 
 Keypad: **1** asks for 90°, **2** for 70° (the Pi takes it as the setpoint), **\*** stops the motor and latches until **Reset** in the GUI.
 
@@ -94,7 +94,7 @@ Keypad: **1** asks for 90°, **2** for 70° (the Pi takes it as the setpoint), *
 1. **Link check:** power up with the arm still (the STM32 calibrates the gyro for about 6 s), then run `python -m heli monitor`. You should see about 100 packets/s, `crc_err` staying at 0, and flag `0x04` (IMU ok).
 2. **Angle check:** with the arm hanging down the GUI shows about 0° (or the lower stop angle); held level it shows 90°. If not, fix `ANGLE_OFFSET` / `IMU_DIRECTION` in `main.c` and reflash. Lift the arm by hand: θ must increase and θ̇ must be positive.
 3. **Keypad:** press 1 and 2 and watch the GUI setpoint follow; press \* and check the GUI shows the keypad stop, then Reset.
-4. **ESC:** in manual mode, raise `u` slowly with the prop off and note the pulse where the motor starts. That value is `esc.us_min` (and `PWM_MIN_US`). `esc.us_max` must stay at or below `PWM_MAX_US` (1250).
+4. **ESC:** in manual mode, raise `u` slowly with the prop off and note the pulse where the motor starts. That value is `esc.us_min` (and `PWM_MIN_US`). `esc.us_max` must stay at or below `PWM_MAX_US` (1350).
 5. **Thrust map (prop on):** keep the GUI open and the kill key ready. In manual mode, step `u` by about 0.02 and wait about 3 s each step. Then run `python tools/fit_static.py logs/<run>_manual.csv`, which fits sin θ = c·u² and gives `Fmax = c·Mg/L` (thrust at `us_max`). Update `model.Fmax`.
 6. **Motor τ and damping:** use small manual steps around balance and fit `tau_m` and `b` from the response (compare against `--sim` with your values).
 7. **Hard limits:** read θ just inside each mechanical stop and put those values (with a few degrees of margin) in `ANGLE_LIMIT_MIN_DEG/MAX_DEG` in `main.c`, then reflash. Set `limits.theta_min_deg/max_deg` on the Pi a little inside them.

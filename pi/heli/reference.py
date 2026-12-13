@@ -10,6 +10,9 @@ from .controllers import Reference
 class ReferenceGenerator:
     def __init__(self, cfg: dict):
         self.wr = cfg["reference"]["bandwidth_rad_s"]
+        # reference governor: the prefilter input never leads the measured angle by more than this
+        # (0 = off). Stops r running away while the arm still sits on the stop / the motor spins up.
+        self.max_lead = math.radians(cfg["reference"].get("max_lead_deg", 0.0))
         self.center = math.radians(cfg["reference"]["default_deg"])
         self.mode = "const"
         self.amp = math.radians(5.0)
@@ -42,9 +45,11 @@ class ReferenceGenerator:
             return self.center + self.amp * math.sin(2 * math.pi * self.t / self.period)
         return self.center
 
-    def update(self, dt: float) -> Reference:
+    def update(self, dt: float, theta: float | None = None) -> Reference:
         self.t += dt
         rc = self.target()
+        if self.max_lead > 0 and theta is not None:
+            rc = min(theta + self.max_lead, max(theta - self.max_lead, rc))
         r, w = self.ref, self.wr
         n = 4
         h = dt / n

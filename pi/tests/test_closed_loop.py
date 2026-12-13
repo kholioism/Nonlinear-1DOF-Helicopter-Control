@@ -251,3 +251,25 @@ def test_super_twisting_reaches_setpoint_and_rejects_push():
     loop.plant.disturbance = 0.0
     run_for(loop, 5)
     assert abs(math.degrees(loop.est.theta) - 100) < 0.5
+
+
+def test_reference_governor_stops_lift_off_overshoot():
+    """Rig 13 Dec: 40 -> 110 deg from the stop with prefilter 4 rad/s overshot past 135 deg. The
+    reference ran ahead while the arm sat on the stop and the motor spun up. max_lead_deg caps
+    how far the prefilter target may lead the measured angle."""
+    def peak(lead):
+        sim = dict(load_config()["sim"], realtime=False,
+                   mismatch={"J": 1.1, "b": 1.3, "Fmax": 1.3, "tau_m": 2.5})
+        loop = make("smc", reference={"bandwidth_rad_s": 4.0, "max_lead_deg": lead}, sim=sim)
+        loop.handle({"cmd": "set_params", "name": "smc", "params": {
+            "lam": 5, "k": 100, "phi": 20, "ki": 15, "x3_min": 0.25, "acc_meas": 0.65}})
+        loop.handle({"cmd": "ref", "deg": 120})
+        loop.handle({"cmd": "start"})
+        top, t0 = 0.0, loop.t
+        while loop.t - t0 < 10:
+            loop.step()
+            top = max(top, math.degrees(loop.plant.th))
+        assert loop.state == RUNNING and abs(math.degrees(loop.est.theta) - 120) < 1.0
+        return top
+    assert peak(0.0) > 127
+    assert peak(15.0) < 123

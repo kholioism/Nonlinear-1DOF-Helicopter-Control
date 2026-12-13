@@ -122,6 +122,10 @@ The code implements your derivation from *Advanced Project Closed Loop SMC*: s =
 - **`x3_min`:** keeps G away from 0 (your controllability condition x3 ≠ 0).
 - **Simulated defaults:** λ = 3, k = 40, φ = 4, ki = 8. With +10 % J, +30 % b, −8 % Fmax and +15 % τ, the arm tracks with 0.0° steady-state error. A 0.15 N·m push (13 % of gravity torque) causes a 15° peak deviation. Stiffer settings (λ = 4, k = 80, ki = 20) cut that peak to 8° but react more to noise and delay. Tune on the real rig.
 
+### Big setpoint steps from the stop (`reference.max_lead_deg`)
+
+The setpoint goes through a 3rd-order prefilter, ω_r³/(s + ω_r)³ (GUI "prefilter ω", `reference.bandwidth_rad_s`). It gives the SMC a smooth r with r′, r″ and r‴, so s doesn't jump by λ²·Δr on a step. When the arm starts from the 40° stop, it can't move until the motor has spun up. Meanwhile the filtered r keeps moving, the error grows, and the arm launches and overshoots. On the rig, 40 → 110° with ω_r = 4 went past 135°. `max_lead_deg` (default 15) clamps the prefilter target to within that many degrees of the measured angle, so r waits for the arm. In a rig-like simulation, 40 → 110°/125° steps overshoot by less than 3° with ω_r = 2 and `max_lead_deg` 10–15, instead of 10–25° with ω_r = 4 and no clamp. Keep ω_r at 2 for big steps from rest; 4 is fine for small steps between holds.
+
 ### Smooth motor command (chattering)
 
 On the rig (13 Dec) the jitter in u came mostly from the **measured θ''** (`acc_meas`), not from sgn(s). θ'' is a derivative of the vibrating gyro signal, and the law multiplies it by about (2λ + k/φ)/G inside both s and −F/G. With ±150 deg/s² of noise on θ'' in simulation, u jumps about 17 µs per tick at `acc_meas` 0.5, and about 0.5 µs at `acc_meas` 0. In order of effect:

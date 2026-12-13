@@ -91,7 +91,7 @@ Keypad: **1** asks for 90°, **2** for 70° (the Pi takes it as the setpoint), *
 
 ## Bring-up checklist (do these in order; propeller OFF until step 5)
 
-1. **Link check:** power up with the arm still (the STM32 calibrates the gyro for about 6 s), then run `python -m heli monitor`. You should see about 100 packets/s, `crc_err` staying at 0, and flag `0x04` (IMU ok).
+1. **Link check:** power up with the arm still (the STM32 calibrates the gyro for about 6 s), then run `python -m heli monitor`. You should see about 100 pkt/s, `crc_err` staying at 0, and flag `0x04` (IMU ok). If it says `no packet`, follow [Link troubleshooting](docs/wiring.md#link-troubleshooting) (`python -m heli loopback` tests the Pi's UART alone, `python -m heli monitor --raw` shows the bytes).
 2. **Angle check:** with the arm hanging down the GUI shows about 0° (or the lower stop angle); held level it shows 90°. If not, fix `ANGLE_OFFSET` / `IMU_DIRECTION` in `main.c` and reflash. Lift the arm by hand: θ must increase and θ̇ must be positive.
 3. **Keypad:** press 1 and 2 and watch the GUI setpoint follow; press \* and check the GUI shows the keypad stop, then Reset.
 4. **ESC:** in manual mode, raise `u` slowly with the prop off and note the pulse where the motor starts. That value is `esc.us_min` (and `PWM_MIN_US`). `esc.us_max` must stay at or below `PWM_MAX_US` (1250).

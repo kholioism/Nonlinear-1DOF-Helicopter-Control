@@ -3,7 +3,7 @@ import math, os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from heli.config import load_config
 from heli.plant import SimPlant
-from heli.runtime import ARMED, FAULT, RUNNING, ControlLoop
+from heli.runtime import ARMED, ARMING, DISARMED, FAULT, RUNNING, ControlLoop
 
 
 def make(ctrl="smc", **cfg_over):
@@ -200,3 +200,40 @@ def test_measured_acceleration_fixes_stall_from_wrong_fmax():
         return math.degrees(loop.plant.th)
     assert run(0.0) < 75                 # reproduces the stall
     assert abs(run(1.0) - 90) < 1.5      # measured theta'' reaches 90 deg
+
+
+# ---------------------------------------------------------------- arming diagnostics
+class DeafPlant(SimPlant):
+    """STM32 sends state but never receives the Pi's commands (Pi TX -> PA10 wire broken)."""
+
+    def send_command(self, cmd):
+        pass
+
+
+def _deaf_loop():
+    cfg = load_config()
+    cfg["sim"]["realtime"] = False
+    cfg["log"]["auto"] = False
+    return ControlLoop(cfg, DeafPlant(cfg))
+
+
+def test_arm_refused_when_stm32_does_not_hear_the_pi():
+    loop = _deaf_loop()
+    run_for(loop, 1.0)
+    loop.handle({"cmd": "arm"})
+    assert loop.state == DISARMED
+    assert "not receiving" in loop.messages[-1]
+
+
+def test_arming_times_out_with_a_reason():
+    loop = _deaf_loop()
+    loop.step()                     # too early to judge the link: arming is allowed
+    loop.handle({"cmd": "arm"})
+    assert loop.state == ARMING
+    run_for(loop, 5.0)
+    assert loop.state == FAULT and "arm failed" in loop.fault_msg and "pin 8" in loop.fault_msg
+
+
+def test_normal_link_is_heard():
+    loop = make("smc")
+    assert loop.stm32_hears_us()

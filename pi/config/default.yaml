@@ -98,7 +98,8 @@ controllers:               # initial gains; all of these are live-tunable in the
     phi: 10.0              # boundary-layer width / scale of s (rad/s^2); 0 -> pure sign()
     alpha: 0.7             # power-rate exponent, 0 < alpha < 1 (only for switch: power; < 0.5 gets noisy)
     ki: 15.0               # integral term in s (0 = report's surface); keep < 2 lam^3
-    x3_min: 0.25           # lower clamp on motor-speed estimate (G(x) -> 0 at q = 0)
+    x3_min: 0.25           # lower clamp on motor-speed estimate (G(x) -> 0 at q = 0); raise to the hover
+                           # throttle of the highest angle (~0.38) if u chatters only at low angles
     acc_meas: 0.0          # 1 = use the STM32's measured theta'' instead of the model's. Noisy on the
                            # vibrating rig; 0 + ki gives a much smoother u (README, "Smooth motor command")
     u_lpf_hz: 10.0         # first-order low-pass on u (0 = off); 10 Hz smooths jitter with little lag

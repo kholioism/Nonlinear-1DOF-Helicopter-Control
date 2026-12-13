@@ -23,7 +23,9 @@ Practical additions (all tunable; with ki = 0 and phi = 0 you get exactly the re
            as a constant bias in s and a steady-state angle offset. The integral removes it.
            Stable surface needs ki < 2 lam^3 (Routh). Adds ki*e to F.
   phi    : boundary layer, sat(s/phi) instead of sgn(s) -> no chattering on the ESC
-  x3_min : G -> 0 as x3 -> 0 (loss of controllability, see report p.5); G uses max(x3, x3_min)
+  x3_min : G -> 0 as x3 -> 0 (loss of controllability, see report p.5); G uses max(x3, x3_min).
+           The motor-drag feed-forward keeps the true x3, so below x3_min only the feedback shrinks
+           (by x3/x3_min): a gain schedule that stops the loop gain rising at low throttle / low angles.
   acc_meas: 0..1 weight of the MEASURED theta'' (STM32 sends it in external_angle mode) against the
            model a(x). 1 = use the measurement: a wrong Fmax/J/Mg no longer biases e'' and s, which
            otherwise can cancel k and stall the arm below the setpoint. 0 = report's model-only law.
@@ -97,7 +99,13 @@ class SMC(Controller):
 
         F = (-2 * L * Fm * x3 * x3 / (tau * J) - Mg * math.cos(th) * w / J - b * a / J
              + 2 * lam * (a - ref.rdd) + lam * lam * (w - ref.rd) - ref.rddd + ki * e)
-        G = 2 * L * Fm * max(x3, g["x3_min"]) / (tau * J)
+        x3c = max(x3, g["x3_min"])
+        G = 2 * L * Fm * x3c / (tau * J)
+        # Below x3_min keep the motor-drag feed-forward exact: -F/G then contains x3 (the speed the
+        # motor already has) instead of x3^2/x3_min, so x3_min only scales the FEEDBACK by x3/x3_min.
+        # Raising x3_min to the hover throttle of the highest angle therefore gives low angles
+        # (lower throttle) the same loop gain as high ones, without biasing u and s.
+        F += 2 * L * Fm * x3 * (x3 - x3c) / (tau * J)
         return s, F, G, e
 
     def _finish(self, u_raw: float, e: float, dt: float) -> float:

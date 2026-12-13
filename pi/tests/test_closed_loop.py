@@ -325,3 +325,24 @@ def test_switching_functions_tanh_and_power_rate():
     loop.handle({"cmd": "set_params", "name": "smc", "params": {"switch": "bogus"}})
     assert loop.ctrl.g["switch"] == "power"                            # unknown option ignored
     assert loop.ctrl.schema()["switch"]["options"] == ["sat", "tanh", "power"]
+
+
+def test_x3_min_scales_feedback_only_not_the_hover_feedforward():
+    """Below x3_min, u_eq must still return the motor speed it already has (no bias from the clamp)."""
+    from heli.controllers.base import ControllerInput, Reference
+    from heli.controllers.smc import SMC
+    cfg = load_config()
+    c = SMC(cfg["model"], {"lam": 5, "k": 100, "phi": 10, "ki": 0, "x3_min": 0.5, "acc_meas": 1.0,
+                           "u_lpf_hz": 0})
+    th = math.radians(60)
+    _, info = c.update(ControllerInput(theta=th, omega=0.0, x3=0.3, u_prev=0.3, alpha=0.0),
+                       Reference(r=th), 0.01)
+    assert abs(info["u_eq"] - 0.3) < 1e-9 and abs(info["s"]) < 1e-9   # old code gave 0.3^2/0.5 = 0.18
+    # closed loop: x3_min above every hover throttle still holds a low and a high angle
+    for deg in (50, 105):
+        loop = make("smc")
+        loop.handle({"cmd": "set_params", "name": "smc", "params": {"x3_min": 0.9}})
+        loop.handle({"cmd": "ref", "deg": deg})
+        loop.handle({"cmd": "start"})
+        run_for(loop, 25)
+        assert loop.state == RUNNING and abs(math.degrees(loop.est.theta) - deg) < 0.5

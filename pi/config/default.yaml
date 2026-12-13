@@ -73,19 +73,51 @@ limits:
   u_max: 1.0
 
 reference:
-  bandwidth_rad_s: 2.0     # 3rd-order prefilter on setpoint steps -> smooth r, r', r'', r'''
+  bandwidth_rad_s: 3.0     # 3rd-order prefilter on setpoint steps -> smooth r, r', r'', r''' (GUI "prefilter w").
+                           # 3-4 for steps while flying: a 20 deg step settles in ~2 s with < 0.5 deg overshoot.
+  liftoff_bandwidth_rad_s: 2.0  # cap on the prefilter until the arm first reaches the setpoint after Start
+                           # (0 = off): a fast reference while the motor spins up on the stop overshoots.
+  exact_sine: true         # sine profile: prefilter only the centre, add the sine with its exact r', r'', r'''
+                           # (no lag/attenuation: ~0.2 deg rms error instead of ~7 deg at an 8 s period)
+  max_lead_deg: 10        # the prefilter target never leads the measured angle by more than this (0 = off).
+                           # Stops r running away while the arm still sits on the stop and the motor spins up,
+                           # which caused 10-25 deg overshoot past 135 deg on 40 -> 110 deg steps.
+                           # Active only until the arm first reaches a new setpoint (start / setpoint change),
+                           # so pushes or a hand holding the arm never drag the setpoint along.
   default_deg: 70
 
 controller: smc            # controller active at start-up: smc | pid | manual
 
 controllers:               # initial gains; all of these are live-tunable in the GUI
   smc:
-    lam: 3.0               # sliding surface s = e'' + 2 lam e' + lam^2 e
-    k: 40.0                # switching gain (rad/s^3)
-    phi: 4.0               # boundary layer width (rad/s^2); 0 -> pure sign()
-    ki: 8.0                # integral term in s (0 = report's surface); keep < 2 lam^3
-    x3_min: 0.25           # lower clamp on motor-speed estimate (G(x) -> 0 at q = 0)
-    acc_meas: 1.0          # 1 = use the STM32's measured theta'' instead of the model's (robust to Fmax error)
+    # defaults tuned 13 Dec in a rig-like simulation (motor lag, delay, theta'' noise, Fmax error)
+    lam: 5.0               # sliding surface s = e'' + 2 lam e' + lam^2 e
+    k: 100.0               # switching gain (rad/s^3)
+    switch: sat            # switching function: sat | tanh | power
+                           #   sat   sat(s/phi)            boundary layer (phi ~ 10)
+                           #   tanh  tanh(s/phi)           smooth everywhere (phi ~ 7 behaves like sat with 10)
+                           #   power |s/phi|^alpha sgn(s)  power-rate reaching law (phi ~ 10, alpha ~ 0.7)
+    phi: 10.0              # boundary-layer width / scale of s (rad/s^2); 0 -> pure sign()
+    alpha: 0.7             # power-rate exponent, 0 < alpha < 1 (only for switch: power; < 0.5 gets noisy)
+    ki: 15.0               # integral term in s (0 = report's surface); keep < 2 lam^3
+    x3_min: 0.25           # lower clamp on motor-speed estimate (G(x) -> 0 at q = 0); raise to the hover
+                           # throttle of the highest angle (~0.38) if u chatters only at low angles
+    acc_meas: 0.0          # 1 = use the STM32's measured theta'' instead of the model's. Noisy on the
+                           # vibrating rig; 0 + ki gives a much smoother u (README, "Smooth motor command")
+    u_lpf_hz: 10.0         # first-order low-pass on u (0 = off); 10 Hz smooths jitter with little lag
+    e_max_deg: 0.0         # clamp on |e| inside s (0 = off). After a big push the arm returns at about
+                           # lam*e_max/2 deg/s instead of at full thrust. Use ~5 when the motor brakes
+                           # weakly (overshoot past the setpoint after downward pushes)
+  sta:                     # super-twisting SMC (continuous u): u = (-F + w)/G, w = -k1 sqrt|s| sgn(s) + v, v' = -k2 sgn(s)
+    lam: 4.0
+    k1: 20.0
+    k2: 60.0
+    phi: 2.0               # linear zone around s = 0 so sqrt|s| does not amplify noise
+    v_max: 150.0           # clamp on v (anti-windup for long pushes)
+    ki: 10.0
+    x3_min: 0.25
+    acc_meas: 0.0
+    u_lpf_hz: 0.0
   pid:
     kp: 1.2
     ki: 0.6

@@ -380,3 +380,27 @@ def test_e_max_limits_the_return_speed_after_a_big_push():
     loop.plant.disturbance = 0.0
     run_for(loop, 8)
     assert loop.state == RUNNING and abs(math.degrees(loop.est.theta) - 110) < 0.5
+
+
+def test_governor_does_not_drag_the_setpoint_during_a_push():
+    """After arrival a push (or a hand holding the arm) must leave r at the setpoint."""
+    loop = make("smc")
+    assert loop.cfg["reference"]["max_lead_deg"] > 0
+    loop.handle({"cmd": "ref", "deg": 110})
+    loop.handle({"cmd": "start"})
+    run_for(loop, 15)
+    loop.plant.disturbance = -0.6               # hold the arm down ~20 deg for 1 s
+    lo, r_min, r_max = 180.0, 180.0, 0.0
+    t0 = loop.t
+    while loop.t - t0 < 1.0:
+        loop.step()
+        lo = min(lo, math.degrees(loop.est.theta))
+        r_min, r_max = min(r_min, math.degrees(loop.ref.r)), max(r_max, math.degrees(loop.ref.r))
+    loop.plant.disturbance = 0.0
+    assert lo < 110 - 12                        # the push really moved the arm past max_lead
+    assert 109.9 < r_min and r_max < 110.1      # ... but not the setpoint
+    run_for(loop, 6)
+    assert abs(math.degrees(loop.est.theta) - 110) < 0.5
+    # a new setpoint re-arms the governor
+    loop.handle({"cmd": "ref", "deg": 80})
+    assert loop.refgen.governing

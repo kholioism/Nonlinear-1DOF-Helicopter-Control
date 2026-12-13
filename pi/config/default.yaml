@@ -82,6 +82,8 @@ reference:
   max_lead_deg: 10        # the prefilter target never leads the measured angle by more than this (0 = off).
                            # Stops r running away while the arm still sits on the stop and the motor spins up,
                            # which caused 10-25 deg overshoot past 135 deg on 40 -> 110 deg steps.
+                           # Active only until the arm first reaches a new setpoint (start / setpoint change),
+                           # so pushes or a hand holding the arm never drag the setpoint along.
   default_deg: 70
 
 controller: smc            # controller active at start-up: smc | pid | manual

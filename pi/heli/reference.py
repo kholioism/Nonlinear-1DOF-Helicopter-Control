@@ -25,6 +25,9 @@ class ReferenceGenerator:
         # overshoot a fast reference causes when the motor is still spinning up on the stop.
         self.liftoff_wr = rc.get("liftoff_bandwidth_rad_s", 0.0)
         self.lifting = False
+        # the governor only acts while the arm travels to a new setpoint (start-up or a setpoint change),
+        # never during a hold: a push or a hand holding the arm must not drag the setpoint along
+        self.governing = False
         self.center = math.radians(rc["default_deg"])
         self.mode = "const"
         self.amp = math.radians(5.0)
@@ -40,7 +43,10 @@ class ReferenceGenerator:
                                  self.ref.rddd + sp[3])
             self.t = 0.0
         if deg is not None:
-            self.center = math.radians(float(deg))
+            new = math.radians(float(deg))
+            if abs(new - self.center) > 1e-9:
+                self.governing = True
+            self.center = new
         if mode in ("const", "square", "sine"):
             self.mode = mode
             self.t = 0.0
@@ -56,6 +62,7 @@ class ReferenceGenerator:
         self.ref = Reference(theta)
         self.t = 0.0
         self.lifting = self.liftoff_wr > 0
+        self.governing = True
 
     def target(self) -> float:
         if self.mode == "square":
@@ -77,7 +84,9 @@ class ReferenceGenerator:
         self.t += dt
         sp = self._sine_part()
         rc = self.center if (self.mode == "sine" and self.exact_sine) else self.target()
-        if self.max_lead > 0 and theta is not None:
+        if theta is not None and self.governing and abs(theta - sp[0] - rc) < math.radians(2.0):
+            self.governing = False                       # arrived: hold without the governor
+        if self.max_lead > 0 and theta is not None and (self.governing or self.mode == "square"):
             base = theta - sp[0]   # the governor acts on the filtered part only
             rc = min(base + self.max_lead, max(base - self.max_lead, rc))
         w = self.wr

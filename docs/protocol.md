@@ -12,7 +12,7 @@ COBS( type | payload | crc16 ) 0x00
 
 ## Who does what
 
-The STM32 (`firmware/src/main.c`) reads the MPU6050, removes the gyro bias, computes the angle with its complementary filter (gyro-only while the motor is above idle), scans the keypad and enforces every safety cut. The Pi receives the finished angle and rate, runs the SMC and sends back one pulse width.
+The STM32 (`firmware/src/main.c`) reads the MPU6050, removes the gyro bias, computes the angle with its complementary filter (gyro-only while the motor is above idle) and enforces every safety cut. The Pi receives the finished angle and rate, runs the SMC and sends back one pulse width.
 
 Angles: 0° = arm hanging straight down, 90° = horizontal, increasing as the propeller end rises.
 
@@ -29,7 +29,7 @@ The STM32 is the clock. Every 10 ms (100 Hz) it samples the IMU and sends one **
 | 0 | u8 | type | 0x01 |
 | 1 | u16 | seq | increments every tick |
 | 3 | u32 | t_us | DWT time at the sample; the Pi uses its difference as dt |
-| 7 | u16 | pot_raw | keypad setpoint request in 0.01° (key 1 → 9000, key 2 → 7000), 0 = none |
+| 7 | u16 | pot_raw | unused by `main.c` (always 0) |
 | 9 | i16 | gyro[0] | θ̇ in 0.01 °/s (filtered) |
 | 11 | i16 | gyro[1] | accelerometer trust in the fusion, 0…1000 (0 = gyro only) |
 | 13 | i16 | gyro[2] | accelerometer near-rail count |
@@ -37,7 +37,7 @@ The STM32 is the clock. Every 10 ms (100 Hz) it samples the IMU and sends one **
 | 17 | i16 | accel[1] | accelerometer-only θ in 0.01° (diagnostic) |
 | 19 | i16 | accel[2] | θ̈ in 0.1 °/s² |
 | 21 | u16 | esc_us | pulse width being output now |
-| 23 | u8 | flags | bit0 ARMED, bit1 WATCHDOG, bit2 IMU_OK, bit3 ANGLE_LIMIT, bit4 ARMING, bit5 KEY_STOP, bit6 GYRO_ONLY |
+| 23 | u8 | flags | bit0 ARMED, bit1 WATCHDOG, bit2 IMU_OK, bit3 ANGLE_LIMIT, bit4 ARMING, bit5 unused, bit6 GYRO_ONLY |
 | 24 | u16 | cmd_seq_echo | seq of the last valid COMMAND |
 
 ## COMMAND (0x02), Pi → STM32, 6 bytes
@@ -55,5 +55,4 @@ The STM32 is the clock. Every 10 ms (100 Hz) it samples the IMU and sends one **
 2. **Disarming:** if ARM drops, the output goes to 1000 µs immediately.
 3. **Watchdog:** while armed or arming, if no valid COMMAND arrives for 100 ms, the motor is cut and WATCHDOG is latched.
 4. **Angle limit / IMU:** while armed, if the fused angle stays outside `[ANGLE_LIMIT_MIN_DEG, ANGLE_LIMIT_MAX_DEG]` (20°…160°) for 50 ms, or the IMU read fails for 20 ms, the motor is cut and ANGLE_LIMIT is latched.
-5. **Keypad stop:** `*` cuts the motor and latches KEY_STOP.
-6. **Latched faults** block arming until a COMMAND with CLEAR_FAULT arrives (the GUI's Reset button).
+5. **Latched faults** block arming until a COMMAND with CLEAR_FAULT arrives (the GUI's Reset button).

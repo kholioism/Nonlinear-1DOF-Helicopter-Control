@@ -22,12 +22,12 @@ SF_WATCHDOG = 1 << 1      # no valid command for WATCHDOG_MS -> motor cut, latch
 SF_IMU_OK = 1 << 2
 SF_ANGLE_LIMIT = 1 << 3   # angle outside firmware hard limits, or IMU lost while armed -> motor cut, latched
 SF_ARMING = 1 << 4        # ESC arming sequence in progress
-SF_KEY_STOP = 1 << 5      # '*' pressed on the rig keypad -> motor cut, latched
+# bit 5 unused (was the keypad stop)
 SF_GYRO_ONLY = 1 << 6     # STM32 motor-aware fusion is running on the gyro alone
 
 # COMMAND flags (Pi -> STM32)
 CF_ARM = 1 << 0           # keep high to stay armed; low = disarm immediately
-CF_CLEAR_FAULT = 1 << 1   # clears latched watchdog / angle-limit / keypad-stop faults
+CF_CLEAR_FAULT = 1 << 1   # clears latched watchdog / angle-limit faults
 
 _STATE_FMT = "<BHIH3h3hHBH"   # type seq t_us pot gyro[3] accel[3] esc_us flags cmd_seq_echo
 _CMD_FMT = "<BHHB"            # type seq esc_us flags
@@ -39,7 +39,7 @@ CMD_LEN = struct.calcsize(_CMD_FMT)       # 6
 class StatePacket:
     seq: int
     t_us: int
-    pot_raw: int  # firmware/src/main.c: keypad setpoint request, 0.01 deg (0 = none)
+    pot_raw: int  # firmware/src/main.c sends 0 (only imu_processing: pi reads a pot here)
     gyro: tuple   # main.c: [theta_dot 0.01 deg/s, fusion trust 0..1000, accel clip count]
     accel: tuple  # main.c: [theta 0.01 deg, accel-only theta 0.01 deg, theta_ddot 0.1 deg/s^2]
     esc_us: int   # pulse width actually being output

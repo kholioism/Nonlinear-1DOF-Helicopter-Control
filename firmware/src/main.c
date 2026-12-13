@@ -2,7 +2,7 @@
  *
  * Built from Khalid's working bench firmware. Everything except the controller runs here:
  * MPU6050 driver, gyro calibration, angle conversion, complementary filter with
- * motor-aware fusion, ESC PWM, keypad, LCD and all safety cut-offs.
+ * motor-aware fusion, ESC PWM and all safety cut-offs.
  * The Raspberry Pi only computes the SMC: it receives one STATE packet per sample and
  * answers with one COMMAND packet carrying the ESC pulse (protocol: include/protocol.h).
  *
@@ -13,13 +13,8 @@
  *   PA0  TIM2_CH1  ESC signal, 50 Hz servo PWM
  *   PA9 / PA10     USART1 TX / RX to the Pi (Pi pin 10 RXD / pin 8 TXD), 115200 8N1
  *   PB12 / PB13    MPU6050 SCL / SDA (software I2C, open drain), AD0 to GND
- *   PB15, PA8, PA7, PA6   keypad rows R1..R4 (open drain)
- *   PA5, PA4, PA3, PA2    keypad columns C1..C4 (pull-up)
- *   PB5..PB11      LCD RS, RW, EN, D4..D7 (only with LCD_ENABLE 1)
  *   PB2            indicator: on while armed
  *   PC13           on-board LED: slow blink disarmed, fast arming, solid armed, very fast fault
- * Keypad: 1 = request 90 deg, 2 = request 70 deg (the Pi uses it as the setpoint),
- *         * = latched stop (cleared only by Reset in the Pi GUI).
  *
  * Safety (independent of the Pi, all latched until the Pi sends CLEAR_FAULT):
  *   arming      ESC held at idle for ARM_MS before any throttle is accepted
@@ -33,7 +28,6 @@
 #include "stm32f1xx.h"
 #include <stdint.h>
 #include <stdbool.h>
-#include <stdio.h>
 #include <string.h>
 #include <math.h>
 #include "protocol.h"
@@ -41,11 +35,6 @@
 #define SCL (1U << 12)
 #define SDA (1U << 13)
 #define MPU_ADDR 0x68U
-#define LCD_RS (1U << 5)
-#define LCD_RW (1U << 6)
-#define LCD_EN (1U << 7)
-#define LCD_DATA (0xFU << 8)
-#define LCD_ENABLE 1          /* 0 if the LCD is disconnected or unreliable. */
 #define MOTOR_ENABLE 1        /* 0 = dry run (no pulses at all); 1 = drive the ESC. */
 #define ESC_IDLE_US 1000U
 #define PWM_MIN_US 1080       /* first spin; the Pi maps u = 0 here (esc.us_min) */
@@ -53,10 +42,7 @@
 #define SAMPLE_HZ 100U
 #define GYRO_FILTER_TAU 0.03f /* seconds; start with mild smoothing */
 #define GYRO_CAL_SAMPLES 500U
-#define ROW_A_MASK (7U << 6)  /* R2,R3,R4 = PA8,PA7,PA6 */
-#define ROW_B_MASK (1U << 15) /* R1 = PB15 */
 #define UART_BAUD 115200U
-#define COL_MASK (0xFU << 2)
 #define ANGLE_OFFSET 17.0f    /* RAW fused IMU angle at horizontal; use 0 if raw angle is 0. */
 #define HELICOPTER_HORIZONTAL 90.0f
 #define IMU_DIRECTION -1.0f   /* CCW positive for the reported mounting; +20 tilt maps to 70 deg. */
@@ -98,10 +84,9 @@ volatile float accel_peak_x, accel_peak_y, accel_peak_z;
 static float bias_x, bias_y, bias_z, initial_angle, prev_rate;
 
 /* Live Expressions */
-volatile float required = 0.0f;              /* keypad setpoint request, deg (0 = none) */
 volatile uint16_t pwm_value = ESC_IDLE_US;   /* last pulse requested by the Pi */
 volatile uint16_t pwm_applied = 0;           /* actual pulse; 0 = no pulses */
-volatile bool armed, arming, fault_watchdog, fault_angle, key_stop, imu_ok;
+volatile bool armed, arming, fault_watchdog, fault_angle, imu_ok;
 volatile uint32_t uart_tx_frames, uart_tx_dropped, uart_rx_frames, uart_rx_errors, uart_rx_overflow;
 
 static bool pwm_ready = false;
@@ -121,17 +106,11 @@ static float wrap(float a);
 static void GPIO_Init(void);
 static bool TIM2_PWM_Init(void);
 static void PWM_Write(uint16_t pulse);
-static char keypad_event(void);
 static bool USART1_Init(void);
 static void Link_Poll(void);
 static void Link_SendState(void);
 static void disarm(void);
 static void led_update(void);
-#if LCD_ENABLE
-static void lcd_init(void);
-static void lcd_line(unsigned row, const char *s);
-static void lcd_value(unsigned row, const char *label, float value, const char *unit);
-#endif
 
 int main(void)
 {
@@ -139,26 +118,14 @@ int main(void)
     if (!DWT_Init()) { imu_status = -4; while (1) {} }
     if (!USART1_Init()) { imu_status = -6; while (1) {} }
     if (!TIM2_PWM_Init()) { imu_status = -4; while (1) {} }   /* ESC sees idle from here on */
-#if LCD_ENABLE
-    lcd_init();
-    lcd_line(0, "IMU init"); lcd_line(1, "Keep still");
-#endif
     if (MPU6050_Init()) {
         delay_ms(1000);
         imu_status = 1;
-#if LCD_ENABLE
-        lcd_line(0, "Calibrating..."); lcd_line(1, "Keep still");
-#endif
         if (MPU6050_Calibrate()) { imu_status = 2; imu_ok = true; }
         else imu_status = -2;
     } else {
         imu_status = -1;
     }
-#if LCD_ENABLE
-    lcd_line(0, imu_ok ? "IMU OK  1:90 2:70" : "IMU ERROR"); lcd_line(1, "Waiting for Pi");
-    uint32_t lcd_prev = DWT->CYCCNT;
-    const uint32_t display_period = SystemCoreClock / 5U;
-#endif
     const uint32_t sample_period = SystemCoreClock / SAMPLE_HZ;
     const uint32_t cycles_per_us = SystemCoreClock / 1000000U;
     uint32_t prev = DWT->CYCCNT;
@@ -190,11 +157,6 @@ int main(void)
         }
         ++sample_count;
 
-        /* ---- keypad */
-        char key = keypad_event();
-        if (key == '*') { key_stop = true; disarm(); }
-        if (!key_stop && (key == '1' || key == '2')) required = (key == '1') ? 90.0f : 70.0f;
-
         /* ---- safety */
         if ((armed || arming) && now_ms - last_cmd_ms > WATCHDOG_MS) { fault_watchdog = true; disarm(); }
         if ((armed || arming) && imu_bad_ticks > IMU_LOST_TICKS) { fault_angle = true; disarm(); }
@@ -217,13 +179,6 @@ int main(void)
         led_update();
 
         Link_SendState();
-#if LCD_ENABLE
-        if ((uint32_t)(now - lcd_prev) >= display_period) {
-            lcd_prev = now;
-            lcd_value(0, "Ang", angle_relative, "deg");
-            lcd_value(1, "PWM", (float)pwm_applied, "us");
-        }
-#endif
     }
 }
 
@@ -237,21 +192,17 @@ static void disarm(void)
 
 static void led_update(void)
 {
-    uint32_t period = (fault_watchdog || fault_angle || key_stop) ? 100U : arming ? 250U : armed ? 0U : 1000U;
+    uint32_t period = (fault_watchdog || fault_angle) ? 100U : arming ? 250U : armed ? 0U : 1000U;
     bool on = period == 0U ? true : ((now_ms / (period / 2U)) & 1U);
     if (on) GPIOC->BRR = 1U << 13; else GPIOC->BSRR = 1U << 13;   /* PC13 LED is active low */
 }
 
-/* Keypad row 1 on PB15; rows open drain, columns pulled up. PB2 indicator. PC13 LED. */
+/* PA0 ESC (held low until TIM2 takes it over), PB2 armed indicator, PC13 on-board LED. */
 static void GPIO_Init(void)
 {
     RCC->APB2ENR |= RCC_APB2ENR_IOPAEN | RCC_APB2ENR_IOPBEN | RCC_APB2ENR_IOPCEN | RCC_APB2ENR_AFIOEN;
     GPIOA->BRR = 1U;                          /* PA0 low: no pulses during early startup */
-    GPIOA->BSRR = ROW_A_MASK | COL_MASK;
-    GPIOB->BSRR = ROW_B_MASK;
-    GPIOA->CRL = (GPIOA->CRL & 0x000000F0U) | 0x66888802U;
-    GPIOA->CRH = (GPIOA->CRH & ~0xFU) | 0x6U;  /* PA8 only */
-    GPIOB->CRH = (GPIOB->CRH & ~(0xFU << 28)) | (0x6U << 28); /* PB15 open drain */
+    GPIOA->CRL = (GPIOA->CRL & ~0xFU) | 0x2U; /* PA0 push-pull 2 MHz */
     GPIOB->BRR = 1U << 2;
     GPIOB->CRL = (GPIOB->CRL & ~(0xFU << 8)) | (2U << 8);
     GPIOC->BSRR = 1U << 13;                   /* LED off */
@@ -312,8 +263,8 @@ static void handle_command(const CommandMsg *c)
 {
     last_cmd_ms = now_ms;
     last_cmd_seq = c->seq;
-    if (c->flags & CF_CLEAR_FAULT) fault_watchdog = fault_angle = key_stop = false;
-    if (!(c->flags & CF_ARM) || fault_watchdog || fault_angle || key_stop) { disarm(); return; }
+    if (c->flags & CF_CLEAR_FAULT) fault_watchdog = fault_angle = false;
+    if (!(c->flags & CF_ARM) || fault_watchdog || fault_angle) { disarm(); return; }
     if (!armed) {
         if (!arming) {
             if (!imu_ok) return;                 /* never start arming without a good angle */
@@ -366,7 +317,7 @@ static void Link_SendState(void)
     m.type = MSG_STATE;
     m.seq = ++state_seq;
     m.t_us = (uint32_t)t_us_acc;
-    m.pot_raw = (uint16_t)(required * 100.0f + 0.5f);
+    m.pot_raw = 0U;   /* unused */
     m.accel[0] = clamp16(angle_relative * 100.0f);
     m.accel[1] = clamp16(angle_acc_helicopter * 100.0f);
     m.accel[2] = clamp16(angular_acceleration * 10.0f);
@@ -376,7 +327,7 @@ static void Link_SendState(void)
     m.esc_us = pwm_applied;
     m.flags = (uint8_t)((armed ? SF_ARMED : 0U) | (arming ? SF_ARMING : 0U) | (fault_watchdog ? SF_WATCHDOG : 0U) |
                         (fault_angle ? SF_ANGLE_LIMIT : 0U) | (imu_ok ? SF_IMU_OK : 0U) |
-                        (key_stop ? SF_KEY_STOP : 0U) | (gyro_only_active ? SF_GYRO_ONLY : 0U));
+                        (gyro_only_active ? SF_GYRO_ONLY : 0U));
     m.cmd_seq_echo = last_cmd_seq;
     uint8_t raw[sizeof(StateMsg) + 2U];
     memcpy(raw, &m, sizeof m);
@@ -424,43 +375,6 @@ static void PWM_Write(uint16_t pulse)
     }
 }
 
-/* Nonblocking scan, one event after 3 matching samples; release before another key. */
-static char keypad_event(void)
-{
-    static const uint8_t rows[4] = {15, 8, 7, 6};
-    static const uint8_t cols[4] = {5, 4, 3, 2};
-    static const char keys[4][4] = {{'1','2','3','A'}, {'4','5','6','B'},
-                                    {'7','8','9','C'}, {'*','0','#','D'}};
-    static char last = 0, stable = 0;
-    static unsigned count = 0;
-    static bool released = false;
-    char found = 0;
-    unsigned hits = 0;
-    for (unsigned r = 0; r < 4; ++r) {
-        GPIOA->BSRR = ROW_A_MASK;
-        GPIOB->BSRR = ROW_B_MASK;
-        if (r == 0U) GPIOB->BRR = ROW_B_MASK;
-        else GPIOA->BRR = 1U << rows[r];
-        delay_us(5);
-        for (unsigned c = 0; c < 4; ++c) {
-            if (!(GPIOA->IDR & (1U << cols[c]))) { found = keys[r][c]; ++hits; }
-        }
-    }
-    GPIOA->BSRR = ROW_A_MASK;
-    GPIOB->BSRR = ROW_B_MASK;
-    if (hits > 1U) found = '?';
-    if (found != last) { last = found; count = 1; }
-    else if (count < 3U) ++count;
-    if (count >= 3U) {
-        if (found == 0) { released = true; stable = 0; }
-        else if (found != stable) {
-            stable = found;
-            if (released) { released = false; return found; }
-        }
-    }
-    return 0;
-}
-
 static bool DWT_Init(void)
 {
     SystemCoreClockUpdate();
@@ -481,69 +395,6 @@ static void delay_ms(uint32_t ms)
 {
     while (ms--) delay_us(1000);
 }
-
-#if LCD_ENABLE
-/* LCD: PB5-PB11, 4-bit interface. */
-static void lcd_nibble(uint8_t n)
-{
-    GPIOB->BRR = LCD_DATA;
-    GPIOB->BSRR = ((uint32_t)n & 0xFU) << 8;
-    delay_us(1);
-    GPIOB->BSRR = LCD_EN;
-    delay_us(2);
-    GPIOB->BRR = LCD_EN;
-    delay_us(2);
-}
-static void lcd_write(uint8_t value, bool data)
-{
-    GPIOB->BRR = LCD_RW;
-    if (data) GPIOB->BSRR = LCD_RS;
-    else GPIOB->BRR = LCD_RS;
-    lcd_nibble(value >> 4);
-    lcd_nibble(value & 0xFU);
-    delay_us((!data && (value == 1U || value == 2U)) ? 2000U : 60U);
-}
-static void lcd_init(void)
-{
-    RCC->APB2ENR |= RCC_APB2ENR_IOPBEN;
-    GPIOB->BRR = LCD_RS | LCD_RW | LCD_EN | LCD_DATA;
-    GPIOB->CRL = (GPIOB->CRL & ~0xFFF00000U) | 0x22200000U;
-    GPIOB->CRH = (GPIOB->CRH & ~0x0000FFFFU) | 0x00002222U;
-    delay_ms(50);
-    lcd_nibble(3); delay_ms(5);
-    lcd_nibble(3); delay_us(200);
-    lcd_nibble(3); delay_us(200);
-    lcd_nibble(2); delay_us(200);
-    lcd_write(0x28, false);
-    lcd_write(0x08, false);
-    lcd_write(0x01, false);
-    lcd_write(0x06, false);
-    lcd_write(0x0C, false);
-}
-static void lcd_line(unsigned row, const char *s)
-{
-    lcd_write(row ? 0xC0 : 0x80, false);
-    for (unsigned i = 0; i < 16; ++i) {
-        char c = *s;
-        if (c) ++s;
-        lcd_write((uint8_t)(c ? c : ' '), true);
-    }
-}
-static void decimal1(char *out, unsigned size, float value)
-{
-    if (!isfinite(value) || fabsf(value) > 999999.0f) { snprintf(out, size, "ERR"); return; }
-    long n = (long)(value * 10.0f + (value < 0.0f ? -0.5f : 0.5f));
-    unsigned long mag = (unsigned long)(n < 0 ? -n : n);
-    snprintf(out, size, "%s%lu.%lu", n < 0 ? "-" : "", mag / 10, mag % 10);
-}
-static void lcd_value(unsigned row, const char *label, float value, const char *unit)
-{
-    char number[16], line[32];
-    decimal1(number, sizeof number, value);
-    snprintf(line, sizeof line, "%s:%7s %s", label, number, unit);
-    lcd_line(row, line);
-}
-#endif
 
 /* ------------------------------------------------------------------ software I2C, PB12 SCL / PB13 SDA */
 static void i2c_init(void)

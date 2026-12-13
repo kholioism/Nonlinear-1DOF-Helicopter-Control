@@ -121,7 +121,7 @@ The code implements your derivation from *Advanced Project Closed Loop SMC*: s =
 - **`phi` (boundary layer):** replaces sgn(s) with sat(s/φ), so the ESC isn't fed chattering.
 - **`switch` (sat | tanh | power):** the switching function multiplying −k/G. `sat(s/φ)` is the boundary layer, `tanh(s/φ)` is smooth everywhere (φ ≈ 7 behaves like sat with φ = 10), and `power` is the power-rate reaching law k·|s/φ|^α·sgn(s) (Gao and Hung), which pushes hard far from s = 0 and gently near it (α ≈ 0.7; below 0.5 the steep slope at s = 0 amplifies noise). Tested in simulation, all three hold and reject a push about equally well with the defaults.
 - **`x3_min`:** keeps G away from 0 (your controllability condition x3 ≠ 0).
-- **Simulated defaults:** λ = 3, k = 40, φ = 4, ki = 8. With +10 % J, +30 % b, −8 % Fmax and +15 % τ, the arm tracks with 0.0° steady-state error. A 0.15 N·m push (13 % of gravity torque) causes a 15° peak deviation. Stiffer settings (λ = 4, k = 80, ki = 20) cut that peak to 8° but react more to noise and delay. Tune on the real rig.
+- **Defaults (13 Dec, tuned in a rig-like simulation):** λ = 5, k = 100, φ = 10, ki = 15, x3_min = 0.25, acc_meas = 0, u_lpf_hz = 10, switch = sat. The simulation used true Fmax 3.64 N against the model's 2.8 N, a motor 1.6–3.5× slower than modelled, 20–70 ms extra delay and ±150 deg/s² noise on θ''. The arm holds 70–115° with 0.0° mean error, and a 0.4 N·m push for 0.3 s peaks at 11–17°. The 9 Dec defaults (λ = 3, k = 40, φ = 4, ki = 8, acc_meas = 1) are what `tests/` pins where it reproduces older rig cases.
 
 ### Big setpoint steps from the stop (`reference.max_lead_deg`)
 

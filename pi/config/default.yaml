@@ -75,7 +75,7 @@ limits:
 reference:
   bandwidth_rad_s: 2.0     # 3rd-order prefilter on setpoint steps -> smooth r, r', r'', r'''
                            # (GUI "prefilter w"). Keep 2 for big steps from the 40 deg stop; 4 overshoots there.
-  max_lead_deg: 15         # the prefilter target never leads the measured angle by more than this (0 = off).
+  max_lead_deg: 10         # the prefilter target never leads the measured angle by more than this (0 = off).
                            # Stops r running away while the arm still sits on the stop and the motor spins up,
                            # which caused 10-25 deg overshoot past 135 deg on 40 -> 110 deg steps.
   default_deg: 70

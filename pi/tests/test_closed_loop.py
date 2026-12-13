@@ -162,28 +162,11 @@ def test_python_hook():
     assert abs(math.degrees(loop.plant.th) - 80) < 1.0
 
 
-# ---------------------------------------------------------------- STM32 keypad
-def test_keypad_sets_setpoint_and_star_stops():
-    loop = make("smc")
-    loop.handle({"cmd": "start"})
-    loop.plant.press_key("1")                 # rig keypad: 1 -> 90 deg
-    run_for(loop, 15)
-    assert loop.state == RUNNING
-    assert abs(math.degrees(loop.plant.th) - 90) < 1.0
-    loop.plant.press_key("*")                 # latched stop on the STM32
-    run_for(loop, 0.1)
-    assert loop.state == FAULT and "keypad" in loop.fault_msg
-    assert loop.plant.esc_us == loop.cfg["esc"]["us_off"]
-    loop.handle({"cmd": "reset"})
-    run_for(loop, 0.1)
-    assert not loop.plant.key_stop
-
-
 def test_stm32_clamps_pulse_to_pwm_max():
     from heli import protocol as P
     loop = make("manual")
     loop.plant.send_command(P.CommandPacket(999, 1900, P.CF_ARM))   # a bad command from the Pi
-    assert loop.plant.esc_us == 1250                                 # firmware PWM_MAX_US
+    assert loop.plant.esc_us == 1350                                 # firmware PWM_MAX_US
 
 
 def test_measured_acceleration_fixes_stall_from_wrong_fmax():

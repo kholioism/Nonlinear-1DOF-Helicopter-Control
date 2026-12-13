@@ -1,6 +1,7 @@
 """Command line entry point.
 
   python -m heli gui  [--sim] [-c config/local.yaml]       web GUI on http://<pi>:8080
+  python -m heli gui  --core c [--sim] [-c ...]             same GUI, control loop in C (pi_c/build/heli_ctl)
   python -m heli run  [--sim] [-c ...] --ctrl smc --deg 80 --seconds 20 [--mode square --amp 8]
                                                              headless experiment -> logs/*.csv
   python -m heli monitor [-c ...]                            print raw packets (wiring check)
@@ -23,7 +24,7 @@ def _common(p):
 
 def cmd_gui(a, cfg):
     from .gui.server import serve
-    serve(cfg, a.sim)
+    serve(cfg, a.sim, a.core)
 
 
 def cmd_run(a, cfg):
@@ -90,6 +91,8 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
     g = sub.add_parser("gui")
     _common(g)
+    g.add_argument("--core", choices=["python", "c"], default="python",
+                   help="c: run the control loop in the C program pi_c/build/heli_ctl (build it with make -C pi_c)")
     r = sub.add_parser("run")
     _common(r)
     r.add_argument("--ctrl", default="smc")

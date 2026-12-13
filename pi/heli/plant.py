@@ -61,7 +61,7 @@ class SerialPlant:
 class SimPlant:
     """Nonlinear 1-DOF helicopter + emulated STM32 firmware."""
 
-    PWM_MAX_US = 1250  # firmware hard ceiling (PWM_MAX_US in firmware/src/main.c)
+    PWM_MAX_US = 1350  # firmware hard ceiling (PWM_MAX_US in firmware/src/main.c)
 
     def __init__(self, cfg: dict, realtime: bool | None = None, seed: int = 1):
         s = cfg["sim"]
@@ -99,8 +99,6 @@ class SimPlant:
         self.crc_errors = 0
         self.dropped = 0
         self._alpha_f = 0.0     # emulated STM32 theta_ddot filter state (deg/s^2)
-        self.keypad_deg = 0.0   # emulated keypad setpoint request (1 -> 90, 2 -> 70)
-        self.key_stop = False   # emulated '*' press
         self.disturbance = 0.0  # N m, can be poked from the GUI for robustness tests
 
     # --- what the ESC does to a pulse width -> commanded normalised speed
@@ -183,12 +181,10 @@ class SimPlant:
                      max(-32768, min(32767, int(round(self._alpha_f * 10)))))
             gyro = [max(-32768, min(32767, int(round(w / ex.get("omega_scale_dps", 0.01))))),
                     0 if gyro_only else 1000, 0]
-            pot = int(self.keypad_deg * 100)
+            pot = 0                       # main.c leaves this field unused
             if gyro_only:
                 flags_extra |= P.SF_GYRO_ONLY
         flags = P.SF_IMU_OK | flags_extra
-        if self.key_stop:
-            flags |= P.SF_KEY_STOP
         if self.armed:
             flags |= P.SF_ARMED
         if self.arming_ticks:
@@ -228,8 +224,7 @@ class SimPlant:
         self.last_cmd_seq = cmd.seq
         if cmd.flags & P.CF_CLEAR_FAULT:
             self.fault_wd = False
-            self.key_stop = False
-        if not (cmd.flags & P.CF_ARM) or self.fault_wd or self.key_stop:
+        if not (cmd.flags & P.CF_ARM) or self.fault_wd:
             self.armed, self.arming_ticks, self.esc_us = False, 0, self.esc["us_off"]
             return
         if not self.armed:
@@ -239,14 +234,6 @@ class SimPlant:
                 self.armed, self.arming_ticks = True, 0
             return
         self.esc_us = max(self.esc["us_off"], min(self.PWM_MAX_US, cmd.esc_us))
-
-    def press_key(self, key: str) -> None:
-        """Emulate the rig keypad: '1' -> 90 deg, '2' -> 70 deg, '*' -> latched stop."""
-        if key == "*":
-            self.key_stop = True
-            self.armed, self.arming_ticks, self.esc_us = False, 0, self.esc["us_off"]
-        elif key in ("1", "2") and not self.key_stop:
-            self.keypad_deg = 90.0 if key == "1" else 70.0
 
     def close(self) -> None:
         pass

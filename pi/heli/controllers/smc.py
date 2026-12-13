@@ -71,6 +71,9 @@ class SMC(Controller):
         "x3_min": (0.25, 0.05, 0.9, 0.01, "clamp of motor-speed estimate inside G(x)"),
         "acc_meas": (0.0, 0.0, 1.0, 0.05, "weight of measured theta'' from the STM32 (0 = model only)"),
         "u_lpf_hz": (10.0, 0.0, 50.0, 0.5, "low-pass on the motor command u (0 = off); smooths sensor-noise jitter"),
+        "e_max_deg": (0.0, 0.0, 45.0, 0.5,
+                      "clamp on the angle error inside s (0 = off): after a big push the arm returns at about "
+                      "lam*e_max/2 deg/s instead of at full thrust, so weak braking can still stop it"),
     }
 
     def __init__(self, model, gains=None):
@@ -94,11 +97,18 @@ class SMC(Controller):
         if wm > 0 and math.isfinite(x.alpha):   # measured theta'' removes the model bias from e''
             a = wm * x.alpha + (1 - wm) * a
         e, ed, edd = th - ref.r, w - ref.rd, a - ref.rdd
+        # Approach-speed limit: with |e| clamped at e_max the surface s = e'' + 2 lam e' + lam^2 e_max
+        # makes e' -> -lam e_max / 2, a fixed return speed after a big push. The integral sees the
+        # clamped error too, so it does not wind up while the arm is far away.
+        e_max = math.radians(g.get("e_max_deg", 0.0))
+        clamped = e_max > 0 and abs(e) > e_max
+        if clamped:
+            e = math.copysign(e_max, e)
         ki = min(g["ki"], 1.9 * lam ** 3)
         s = edd + 2 * lam * ed + lam * lam * e + ki * self.z
 
         F = (-2 * L * Fm * x3 * x3 / (tau * J) - Mg * math.cos(th) * w / J - b * a / J
-             + 2 * lam * (a - ref.rdd) + lam * lam * (w - ref.rd) - ref.rddd + ki * e)
+             + 2 * lam * (a - ref.rdd) + (0.0 if clamped else lam * lam * ed) - ref.rddd + ki * e)
         x3c = max(x3, g["x3_min"])
         G = 2 * L * Fm * x3c / (tau * J)
         # Below x3_min keep the motor-drag feed-forward exact: -F/G then contains x3 (the speed the

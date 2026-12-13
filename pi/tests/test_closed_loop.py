@@ -346,3 +346,37 @@ def test_x3_min_scales_feedback_only_not_the_hover_feedforward():
         loop.handle({"cmd": "start"})
         run_for(loop, 25)
         assert loop.state == RUNNING and abs(math.degrees(loop.est.theta) - deg) < 0.5
+
+
+def test_e_max_limits_the_return_speed_after_a_big_push():
+    """|e| > e_max: s and the integral see the clamped error, so a 20 deg and a 30 deg dip ask for the
+    same return (s'' -> fixed approach speed lam*e_max/2) instead of a full-thrust burst."""
+    from heli.controllers.base import ControllerInput, Reference
+    from heli.controllers.smc import SMC
+    cfg = load_config()
+    g = {"lam": 10, "k": 250, "switch": "tanh", "phi": 7, "ki": 25, "x3_min": 0.25, "acc_meas": 0.0,
+         "u_lpf_hz": 0, "e_max_deg": 5}
+    r = math.radians(110)
+    out = []
+    for dip in (20, 30):
+        c = SMC(cfg["model"], g)
+        u, info = c.update(ControllerInput(theta=r - math.radians(dip), omega=0.0, x3=0.4, u_prev=0.4),
+                           Reference(r=r), 0.01)
+        out.append((info["s"], u, c.z))
+    assert abs(out[0][0] - out[1][0]) < 0.2 * abs(out[0][0])        # same demand (gravity term differs)
+    assert abs(out[0][2] - out[1][2]) < 1e-12                        # integral saw the clamped 5 deg
+    c = SMC(cfg["model"], dict(g, e_max_deg=0))
+    _, info0 = c.update(ControllerInput(theta=r - math.radians(30), omega=0.0, x3=0.4, u_prev=0.4),
+                        Reference(r=r), 0.01)
+    assert abs(info0["s"]) > 3 * abs(out[1][0])                      # unclamped: much harder push
+    # closed loop: still holds and recovers from a push with the clamp on
+    loop = make("smc")
+    loop.handle({"cmd": "set_params", "name": "smc", "params": {"e_max_deg": 5}})
+    loop.handle({"cmd": "ref", "deg": 110})
+    loop.handle({"cmd": "start"})
+    run_for(loop, 15)
+    loop.plant.disturbance = -0.5
+    run_for(loop, 0.4)
+    loop.plant.disturbance = 0.0
+    run_for(loop, 8)
+    assert loop.state == RUNNING and abs(math.degrees(loop.est.theta) - 110) < 0.5

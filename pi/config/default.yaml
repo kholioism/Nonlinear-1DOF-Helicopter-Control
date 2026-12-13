@@ -103,6 +103,9 @@ controllers:               # initial gains; all of these are live-tunable in the
     acc_meas: 0.0          # 1 = use the STM32's measured theta'' instead of the model's. Noisy on the
                            # vibrating rig; 0 + ki gives a much smoother u (README, "Smooth motor command")
     u_lpf_hz: 10.0         # first-order low-pass on u (0 = off); 10 Hz smooths jitter with little lag
+    e_max_deg: 0.0         # clamp on |e| inside s (0 = off). After a big push the arm returns at about
+                           # lam*e_max/2 deg/s instead of at full thrust. Use ~5 when the motor brakes
+                           # weakly (overshoot past the setpoint after downward pushes)
   sta:                     # super-twisting SMC (continuous u): u = (-F + w)/G, w = -k1 sqrt|s| sgn(s) + v, v' = -k2 sgn(s)
     lam: 4.0
     k1: 20.0

@@ -260,7 +260,8 @@ def test_reference_governor_stops_lift_off_overshoot():
     def peak(lead):
         sim = dict(load_config()["sim"], realtime=False,
                    mismatch={"J": 1.1, "b": 1.3, "Fmax": 1.3, "tau_m": 2.5})
-        loop = make("smc", reference={"bandwidth_rad_s": 4.0, "max_lead_deg": lead}, sim=sim)
+        loop = make("smc", reference={"bandwidth_rad_s": 4.0, "max_lead_deg": lead,
+                                      "liftoff_bandwidth_rad_s": 0.0}, sim=sim)
         loop.handle({"cmd": "set_params", "name": "smc", "params": {
             "lam": 5, "k": 100, "phi": 20, "ki": 15, "x3_min": 0.25, "acc_meas": 0.65}})
         loop.handle({"cmd": "ref", "deg": 120})
@@ -273,3 +274,34 @@ def test_reference_governor_stops_lift_off_overshoot():
         return top
     assert peak(0.0) > 127
     assert peak(15.0) < 123
+
+
+def test_exact_sine_tracks_the_commanded_sine():
+    """Prefiltering the whole sine shrinks and delays it (period 8 s, w_r 2: ~80 % amplitude,
+    ~1.4 s late). exact_sine prefilters only the centre and feeds the sine's exact derivatives."""
+    def rms(exact):
+        loop = make("smc", reference={"exact_sine": exact, "bandwidth_rad_s": 2.0})
+        loop.handle({"cmd": "set_params", "name": "smc", "params": {
+            "lam": 5, "k": 100, "phi": 10, "ki": 15, "acc_meas": 0.0}})
+        loop.handle({"cmd": "ref", "deg": 90})
+        loop.handle({"cmd": "start"})
+        run_for(loop, 12)
+        loop.handle({"cmd": "ref", "deg": 90, "mode": "sine", "amp_deg": 10, "period_s": 8})
+        run_for(loop, 8)
+        err, t0 = [], loop.t
+        while loop.t - t0 < 16:
+            loop.step()
+            err.append(math.degrees(loop.est.theta - loop.refgen.target()) ** 2)
+        assert loop.state == RUNNING
+        return math.sqrt(sum(err) / len(err))
+    assert rms(False) > 4.0
+    assert rms(True) < 0.7
+
+
+def test_liftoff_bandwidth_caps_the_prefilter_until_the_arm_arrives():
+    loop = make("smc", reference={"bandwidth_rad_s": 4.0, "liftoff_bandwidth_rad_s": 2.0})
+    loop.handle({"cmd": "ref", "deg": 90})
+    loop.handle({"cmd": "start"})
+    assert loop.refgen.lifting
+    run_for(loop, 15)
+    assert not loop.refgen.lifting and abs(math.degrees(loop.est.theta) - 90) < 0.5

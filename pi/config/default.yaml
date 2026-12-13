@@ -73,9 +73,13 @@ limits:
   u_max: 1.0
 
 reference:
-  bandwidth_rad_s: 2.0     # 3rd-order prefilter on setpoint steps -> smooth r, r', r'', r'''
-                           # (GUI "prefilter w"). Keep 2 for big steps from the 40 deg stop; 4 overshoots there.
-  max_lead_deg: 10         # the prefilter target never leads the measured angle by more than this (0 = off).
+  bandwidth_rad_s: 3.0     # 3rd-order prefilter on setpoint steps -> smooth r, r', r'', r''' (GUI "prefilter w").
+                           # 3-4 for steps while flying: a 20 deg step settles in ~2 s with < 0.5 deg overshoot.
+  liftoff_bandwidth_rad_s: 2.0  # cap on the prefilter until the arm first reaches the setpoint after Start
+                           # (0 = off): a fast reference while the motor spins up on the stop overshoots.
+  exact_sine: true         # sine profile: prefilter only the centre, add the sine with its exact r', r'', r'''
+                           # (no lag/attenuation: ~0.2 deg rms error instead of ~7 deg at an 8 s period)
+  max_lead_deg: 10        # the prefilter target never leads the measured angle by more than this (0 = off).
                            # Stops r running away while the arm still sits on the stop and the motor spins up,
                            # which caused 10-25 deg overshoot past 135 deg on 40 -> 110 deg steps.
   default_deg: 70

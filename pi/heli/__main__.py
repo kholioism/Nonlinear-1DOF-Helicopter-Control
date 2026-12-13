@@ -79,6 +79,7 @@ def cmd_monitor(a, cfg):
     seq = 0
     t_last = time.time()
     n_pkt, last_seq = 0, None
+    echo_mark = None
     bytes_mark, err_mark = 0, 0
     try:
         while True:
@@ -98,8 +99,13 @@ def cmd_monitor(a, cfg):
                 t_last = time.time()
                 n_pkt = 0
                 bytes_mark, err_mark = plant.rx_bytes, plant.crc_errors
+                # the STM32 echoes the seq of the last command it decoded: it must keep changing
+                deaf = echo_mark is not None and pkt.cmd_seq_echo == echo_mark
+                echo_mark = pkt.cmd_seq_echo
                 print(f"{rate:5.0f} pkt/s seq={pkt.seq:5d} t_us={pkt.t_us:10d} pot={pkt.pot_raw:5d} gyro={pkt.gyro} "
-                      f"accel={pkt.accel} esc={pkt.esc_us} flags=0x{pkt.flags:02x} crc_err={plant.crc_errors}")
+                      f"accel={pkt.accel} esc={pkt.esc_us} flags=0x{pkt.flags:02x} crc_err={plant.crc_errors} "
+                      f"echo={pkt.cmd_seq_echo}"
+                      + ("  <- STM32 is not receiving commands: Pi pin 8 (TXD) -> PA10" if deaf else ""))
     except KeyboardInterrupt:
         pass
     finally:

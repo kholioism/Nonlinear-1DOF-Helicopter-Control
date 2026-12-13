@@ -82,3 +82,15 @@ Check in this order:
    - Your user must be in the `dialout` group (or run with `sudo`).
 4. **Wires.** STM32 PA9 → Pi **physical pin 10** (GPIO15 RXD), Pi **physical pin 8** (GPIO14 TXD) → PA10, and a GND wire between the boards. Pin 8/10 are physical pin numbers, not GPIO numbers. Swapping TX and RX by mistake is harmless at 3.3 V, so if in doubt swap them and try again. Both boards are 3.3 V logic, so wire them directly; never put a 5 V USB-serial adapter on the Pi's RX.
 5. **Baud.** `UART_BAUD 115200U` in `main.c` and `link.baud: 115200` in `config/default.yaml` (and in your `config/local.yaml` if it sets one).
+
+### Arm does nothing
+
+Arming needs both directions of the link. `monitor` only proves STM32 → Pi; the STM32 also has to decode the Pi's commands. Its STATE packet echoes the sequence number of the last command it decoded (`echo=` in `monitor`, `rtt` in the GUI header). If `echo` stays the same, or `rtt` shows `—`, the STM32 hears nothing: check Pi pin 8 (GPIO14 TXD) → PA10.
+
+The GUI's Messages panel says why an arm was refused or failed:
+
+- `arm ignored: IMU not detected`: the STM32 reports no good MPU6050 reading (flag `0x04` missing). Check the IMU wiring on PB12/PB13; the STM32 never arms without it.
+- `arm ignored: the STM32 is not receiving the Pi's commands`: see above.
+- `arm failed after 4 s: …`: the STM32 never reported ARMED; the message gives the likely reason.
+- `STM32 angle limit / IMU fault … at X deg` right after arming: the arm is outside `ANGLE_LIMIT_MIN_DEG`..`ANGLE_LIMIT_MAX_DEG` (20°..160°), for example resting below 20°, or the IMU dropped out. Press Reset after fixing it.
+- The Arm button is greyed out unless the state is DISARMED. After a FAULT (including a keypad `*` stop) press Reset first.

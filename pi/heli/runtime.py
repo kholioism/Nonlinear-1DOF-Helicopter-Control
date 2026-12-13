@@ -62,6 +62,10 @@ class ControlLoop:
         self.last_pkt = None
         self.ref = self.refgen.ref
         self.messages = []
+        self._first_pkt_t = None    # loop time of the first state packet
+        self._echo_last = None      # last cmd_seq_echo seen from the STM32
+        self._echo_t = None         # loop time when cmd_seq_echo last changed
+        self._arming_t = 0.0
         self.sensors.start_bias_calibration()
 
     # ------------------------------------------------------------------ helpers
@@ -83,6 +87,20 @@ class ControlLoop:
         self.messages.append(f"[{self.t:7.2f}] {text}")
         self.messages = self.messages[-30:]
         self.log.event(self.t, "msg", text)
+
+    def stm32_hears_us(self) -> bool:
+        """True if the STM32 echoed a new command sequence number in the last 0.5 s."""
+        return self._echo_t is not None and self.t - self._echo_t < 0.5
+
+    def _arm_fail_reason(self, pkt) -> str:
+        if not self.stm32_hears_us():
+            return ("the STM32 is not receiving the Pi's commands (rtt shows -). "
+                    "Check the wire Pi pin 8 (GPIO14 TXD) -> STM32 PA10, and GND")
+        if not pkt.flags & P.SF_IMU_OK:
+            return "the STM32 refuses to arm without a good IMU reading (IMU_OK flag is off)"
+        if pkt.flags & P.SF_ARMING:
+            return "the STM32 started arming but did not finish"
+        return "the STM32 ignored ARM. Is firmware/src/main.c from this repo flashed?"
 
     def fault(self, why: str) -> None:
         if self.state != FAULT:
@@ -118,7 +136,10 @@ class ControlLoop:
                 return self._msg("arm ignored: IMU not detected (fix wiring or set estimator.use_gyro: false)")
             if self.est.theta is None:
                 return self._msg("arm ignored: no absolute angle yet (check sensors.angle_source and the sensor)")
+            if self._first_pkt_t is not None and self.t - self._first_pkt_t > 0.5 and not self.stm32_hears_us():
+                return self._msg("arm ignored: " + self._arm_fail_reason(self.last_pkt))
             self.state = ARMING
+            self._arming_t = self.t
             self._msg("arming ESC")
         elif cmd == "disarm":
             if st == RUNNING:
@@ -217,6 +238,11 @@ class ControlLoop:
             self.dt_hist.pop(0)
         if pkt.cmd_seq_echo in self.sent_at:
             self.rtt_ms = (time.perf_counter() - self.sent_at.pop(pkt.cmd_seq_echo)) * 1e3
+        if self._first_pkt_t is None:
+            self._first_pkt_t = self.t
+        if self._echo_last is not None and pkt.cmd_seq_echo != self._echo_last:
+            self._echo_t = self.t
+        self._echo_last = pkt.cmd_seq_echo
 
         meas = self.sensors.convert(pkt, dt)
         self.last_meas, self.last_pkt = meas, pkt
@@ -252,7 +278,10 @@ class ControlLoop:
             if self.state != DISARMED:
                 self.fault("STM32 watchdog tripped (commands stopped arriving)")
         if pkt.flags & P.SF_ANGLE_LIMIT and self.state != FAULT and not self.clear_fault_pending:
-            self.fault("STM32 angle limit / IMU fault (motor cut on the STM32)")
+            th = f"{math.degrees(self.est.theta):.1f} deg" if self.est.theta is not None else "unknown angle"
+            self.fault(f"STM32 angle limit / IMU fault (motor cut on the STM32) at {th}, "
+                       f"IMU {'ok' if pkt.flags & P.SF_IMU_OK else 'NOT ok'}. "
+                       "The STM32 limits are ANGLE_LIMIT_MIN_DEG / MAX_DEG in main.c (20..160 deg)")
         if pkt.flags & P.SF_KEY_STOP and self.state != FAULT and not self.clear_fault_pending:
             self.fault("stopped from keypad * (press Reset to clear)")
         if self.sensors.mode == "external_angle" and pkt.pot_raw and pkt.pot_raw != self._keypad_raw:
@@ -262,6 +291,8 @@ class ControlLoop:
         if self.state == ARMING and armed_hw:
             self.state = ARMED
             self._msg("ESC armed")
+        if self.state == ARMING and self.t - self._arming_t > 4.0:   # firmware ARM_MS is 2 s
+            self.fault("arm failed after 4 s: " + self._arm_fail_reason(pkt))
         if self.state in (ARMED, RUNNING) and not armed_hw and self.tick % 10 == 0:
             self.fault("STM32 disarmed unexpectedly")
         if self.sensors.source == "accel" and not pkt.flags & P.SF_IMU_OK:

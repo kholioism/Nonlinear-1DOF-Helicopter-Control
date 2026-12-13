@@ -4,7 +4,8 @@
      classes for the same input sequences (build/parity drives the C functions);
   2. heli_ctl --sim holds a setpoint and rejects a push (C plant emulator, socketpair link);
   3. heli_ctl talks to the Python STM32 emulator (SimPlant) over a pseudo-terminal: real termios
-     serial code, Python framing on the other side.
+     serial code, Python framing on the other side;
+  4. the web GUI bridge (python -m heli gui --core c) drives heli_ctl with the page's commands.
 
 Run:  make -C pi_c test     (or: cd pi && python -m pytest -q ../pi_c/tests)
 """
@@ -12,6 +13,7 @@ import csv
 import glob
 import math
 import os
+import queue
 import random
 import select
 import subprocess
@@ -195,3 +197,46 @@ def test_c_core_with_python_stm32_over_pty(tmp_path):
     last = rows[-200:]
     assert max(abs(float(r["theta"]) - 80) for r in last) < 1.0
     assert not plant.armed     # heli_ctl disarmed the "STM32" on exit
+
+
+def test_gui_bridge_drives_c_core():
+    """The GUI's JSON commands reach heli_ctl and its telemetry comes back in the Python format."""
+    from heli.gui.c_bridge import CCore
+    cfg = load_config(None)
+    cmd_q, tel_q = queue.Queue(), queue.Queue()
+    core = CCore(cfg, True, cmd_q, tel_q, exe=CTL, cmd_port=5710, tel_port=5711)
+    last = {}
+
+    def wait(pred, timeout):
+        end = time.time() + timeout
+        while time.time() < end:
+            try:
+                kind, d = tel_q.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            last[kind] = d
+            if pred(kind, d):
+                return d
+        raise AssertionError(f"timeout; last status {last.get('status')}")
+
+    try:
+        st = wait(lambda k, d: k == "status", 5)
+        assert set(st["controllers"]) == {"smc", "sta", "manual"}
+        assert st["controllers"]["smc"]["schema"] and st["angle_source"] == "external_angle"
+        cmd_q.put({"cmd": "set_params", "name": "smc", "params": RIG_2351})
+        cmd_q.put({"cmd": "set_model", "params": {"Fmax": 4.0}})
+        cmd_q.put({"cmd": "ref", "deg": 80, "mode": "const", "amp_deg": 5, "period_s": 8, "bandwidth": 2})
+        cmd_q.put({"cmd": "arm"})
+        wait(lambda k, d: k == "status" and d["state"] == "ARMED", 6)
+        st = last["status"]
+        assert all(close(float(st["controllers"]["smc"]["gains"][k]), float(v)) if not isinstance(v, str)
+                   else st["controllers"]["smc"]["gains"][k] == v for k, v in RIG_2351.items())
+        assert st["model"]["Fmax"] == 4.0 and st["ref"]["deg"] == 80 and st["ref"]["bandwidth"] == 2
+        cmd_q.put({"cmd": "start"})
+        wait(lambda k, d: k == "sample" and d["state"] == "RUNNING" and abs(d["theta"] - 80) < 1.0
+             and abs(d["r"] - 80) < 0.2, 40)
+        cmd_q.put({"cmd": "disarm"})
+        wait(lambda k, d: k == "status" and d["state"] == "DISARMED", 3)
+    finally:
+        core.close()
+    assert core.proc.returncode == 0

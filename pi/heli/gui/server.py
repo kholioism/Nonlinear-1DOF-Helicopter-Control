@@ -2,6 +2,7 @@
 
 The control loop runs in its own process (pinned to CPU3); this process only serves the
 page, relays button presses / gain changes to the loop and streams telemetry to browsers.
+With core="c" that process is the C controller pi_c/build/heli_ctl (see c_bridge.py).
 Open http://<pi-ip>:8080 from a laptop or phone on the same network.
 """
 from __future__ import annotations
@@ -142,25 +143,34 @@ def make_handler(hub: Hub, cmd_q, log_dir: str):
     return H
 
 
-def serve(cfg: dict, sim: bool):
+def serve(cfg: dict, sim: bool, core: str = "python"):
     from ..config import PI_DIR
     log_dir = cfg["log"]["dir"]
     if not os.path.isabs(log_dir):
         log_dir = os.path.join(PI_DIR, log_dir)
-    ctx = mp.get_context("spawn")
-    cmd_q, tel_q, stop_evt = ctx.Queue(), ctx.Queue(maxsize=2000), ctx.Event()
-    proc = ctx.Process(target=control_process, args=(cfg, sim, cmd_q, tel_q, stop_evt), daemon=True)
-    proc.start()
+    if core == "c":
+        from .c_bridge import CCore
+        cmd_q, tel_q = queue.Queue(), queue.Queue(maxsize=2000)
+        backend = CCore(cfg, sim, cmd_q, tel_q)
+        log_dir = os.path.join(PI_DIR, "logs")          # heli_ctl writes <repo>/pi/logs
+    else:
+        ctx = mp.get_context("spawn")
+        cmd_q, tel_q, stop_evt = ctx.Queue(), ctx.Queue(maxsize=2000), ctx.Event()
+        proc = ctx.Process(target=control_process, args=(cfg, sim, cmd_q, tel_q, stop_evt), daemon=True)
+        proc.start()
     hub = Hub(tel_q)
     srv = ThreadingHTTPServer((cfg["gui"]["host"], cfg["gui"]["port"]), make_handler(hub, cmd_q, log_dir))
     srv.daemon_threads = True
-    print(f"GUI on http://{cfg['gui']['host']}:{cfg['gui']['port']}  ({'SIM' if sim else cfg['link']['port']})"
-          "  Ctrl-C to quit")
+    print(f"GUI on http://{cfg['gui']['host']}:{cfg['gui']['port']}  ({'SIM' if sim else cfg['link']['port']}"
+          f"{', C core' if core == 'c' else ''})  Ctrl-C to quit")
     try:
         srv.serve_forever(poll_interval=0.2)
     except KeyboardInterrupt:
         pass
     finally:
-        stop_evt.set()
-        proc.join(timeout=2)
+        if core == "c":
+            backend.close()
+        else:
+            stop_evt.set()
+            proc.join(timeout=2)
         srv.server_close()

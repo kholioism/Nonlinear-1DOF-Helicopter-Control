@@ -1,5 +1,6 @@
 logs/
 __pycache__/
 .pio/
-config/local.yaml
+pi/config/local*.yaml
+.pytest_cache/
 pi_c/build/

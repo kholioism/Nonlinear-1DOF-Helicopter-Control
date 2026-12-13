@@ -256,7 +256,9 @@ function setStatus(s) {
   if (gainsBuiltFor !== s.ctrl) buildGains(s.ctrl);
   $("sens").innerHTML = [
     ["angle source", s.angle_source],
-    ...(s.angle_source === "accel" ? [["accel angle", s.theta_acc == null ? "–" : s.theta_acc.toFixed(2) + "°"], ["accel zero", s.accel_zero + "°"]] : [["pot raw", s.pot_raw], ["pot zero", s.pot_zero]]), ["gyro bias", s.bias_ready ? s.gyro_bias?.toFixed(1) + " LSB" : "calibrating…"],
+    ["control core", s.core || "Python"],
+    ...(s.angle_source === "external_angle" ? [["angle, gyro bias", "computed on the STM32"]] :
+      [...(s.angle_source === "accel" ? [["accel angle", s.theta_acc == null ? "–" : s.theta_acc.toFixed(2) + "°"], ["accel zero", s.accel_zero + "°"]] : [["pot raw", s.pot_raw], ["pot zero", s.pot_zero]]), ["gyro bias", s.bias_ready ? s.gyro_bias?.toFixed(1) + " LSB" : "calibrating…"]]),
     ["IMU", s.imu_ok ? "ok" : "NOT detected"], ["compute", s.compute_ms?.toFixed(3) + " ms"],
     ["model", Object.entries(s.model).map(([k, v]) => `${k}=${v}`).join(" ")]
   ].map(([k, v]) => `<span>${k}</span><span>${v}</span>`).join("");

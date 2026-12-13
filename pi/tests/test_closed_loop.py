@@ -193,7 +193,8 @@ def test_measured_acceleration_fixes_stall_from_wrong_fmax():
         cfg_sim = dict(load_config()["sim"], realtime=False, mismatch={"Fmax": 3.78 / 5.9})
         loop = make("smc", model={"Fmax": 5.9}, esc={"us_max": 1300}, sim=cfg_sim,
                     reference={"bandwidth_rad_s": 0.7})
-        loop.handle({"cmd": "set_params", "name": "smc", "params": {"k": 40, "acc_meas": acc_meas}})
+        loop.handle({"cmd": "set_params", "name": "smc", "params": {      # the 9 Dec gains
+            "lam": 3, "k": 40, "phi": 4, "ki": 8, "u_lpf_hz": 0, "acc_meas": acc_meas}})
         loop.handle({"cmd": "ref", "deg": 90})
         loop.handle({"cmd": "start"})
         run_for(loop, 25)
@@ -231,7 +232,7 @@ def _hold_roughness(ctrl, params, seconds=4.0):
 def test_model_acceleration_and_u_lowpass_smooth_the_command():
     """Rig 13 Dec: u jitters because the measured theta'' is noisy. acc_meas = 0 (model theta'')
     and the u low-pass both cut the jitter a lot; the integral term still removes the offset."""
-    base = {"lam": 5, "k": 100, "phi": 10, "ki": 15, "x3_min": 0.25}
+    base = {"lam": 5, "k": 100, "phi": 10, "ki": 15, "x3_min": 0.25, "u_lpf_hz": 0}
     noisy = _hold_roughness("smc", dict(base, acc_meas=0.5))
     model = _hold_roughness("smc", dict(base, acc_meas=0.0))
     lpf = _hold_roughness("smc", dict(base, acc_meas=0.5, u_lpf_hz=5))
@@ -305,3 +306,22 @@ def test_liftoff_bandwidth_caps_the_prefilter_until_the_arm_arrives():
     assert loop.refgen.lifting
     run_for(loop, 15)
     assert not loop.refgen.lifting and abs(math.degrees(loop.est.theta) - 90) < 0.5
+
+
+def test_switching_functions_tanh_and_power_rate():
+    from heli.controllers.smc import _switch
+    assert _switch(5.0, 10.0, "sat", 0.7) == 0.5 and _switch(50.0, 10.0, "sat", 0.7) == 1.0
+    assert abs(_switch(10.0, 10.0, "tanh", 0.7) - math.tanh(1.0)) < 1e-12
+    assert abs(_switch(-40.0, 10.0, "power", 0.5) + 2.0) < 1e-12      # -|4|^0.5
+    assert _switch(-3.0, 0.0, "tanh", 0.7) == -1.0                     # phi = 0 -> sign
+    for sw, extra in (("tanh", {"phi": 7}), ("power", {"alpha": 0.7})):
+        loop = make("smc")
+        loop.handle({"cmd": "set_params", "name": "smc", "params": dict(extra, switch=sw)})
+        assert loop.ctrl.g["switch"] == sw
+        loop.handle({"cmd": "ref", "deg": 95})
+        loop.handle({"cmd": "start"})
+        run_for(loop, 15)
+        assert loop.state == RUNNING and abs(math.degrees(loop.est.theta) - 95) < 0.5
+    loop.handle({"cmd": "set_params", "name": "smc", "params": {"switch": "bogus"}})
+    assert loop.ctrl.g["switch"] == "power"                            # unknown option ignored
+    assert loop.ctrl.schema()["switch"]["options"] == ["sat", "tanh", "power"]

@@ -39,16 +39,36 @@ def _sat(v: float) -> float:
     return max(-1.0, min(1.0, v))
 
 
+def _switch(s: float, phi: float, kind: str, alpha: float) -> float:
+    """Switching function multiplying -k/G.
+    sat   : sat(s/phi)                 boundary layer, linear inside |s| < phi
+    tanh  : tanh(s/phi)                smooth everywhere, same slope 1/phi at s = 0
+    power : |s/phi|^alpha sgn(s)       power-rate reaching law (Gao & Hung): strong far from
+                                       s = 0, vanishing gain near it; not capped at 1
+    phi = 0 gives sgn(s) for sat and tanh, and |s|^alpha sgn(s) for power."""
+    sg = 1.0 if s > 0 else -1.0 if s < 0 else 0.0
+    if kind == "power":
+        return sg * (abs(s) / phi if phi > 0 else abs(s)) ** alpha
+    if phi <= 0:
+        return sg
+    if kind == "tanh":
+        return math.tanh(s / phi)
+    return _sat(s / phi)
+
+
 class SMC(Controller):
     NAME = "smc"
     PARAMS = {
-        "lam": (3.0, 0.2, 20.0, 0.1, "surface pole: e decays like (1 + lam t) e^-lam t on s = 0"),
-        "k": (40.0, 0.0, 500.0, 0.5, "switching gain, must exceed model-error bound of s'"),
-        "phi": (4.0, 0.0, 100.0, 0.1, "boundary layer width on s (0 = pure sign, chatters)"),
-        "ki": (8.0, 0.0, 200.0, 0.1, "integral term in s (0 = report's surface), keep < 2 lam^3"),
+        "lam": (5.0, 0.2, 20.0, 0.1, "surface pole: e decays like (1 + lam t) e^-lam t on s = 0"),
+        "k": (100.0, 0.0, 500.0, 0.5, "switching gain, must exceed model-error bound of s'"),
+        "switch": ("sat", ("sat", "tanh", "power"), None, None,
+                   "switching function: sat(s/phi) | tanh(s/phi) | power rate |s/phi|^alpha sgn(s)"),
+        "phi": (10.0, 0.0, 100.0, 0.1, "boundary layer width on s (0 = pure sign); about 10 for sat/power, 7 for tanh"),
+        "alpha": (0.7, 0.05, 1.0, 0.05, "power-rate exponent, 0 < alpha < 1 (switch = power)"),
+        "ki": (15.0, 0.0, 200.0, 0.1, "integral term in s (0 = report's surface), keep < 2 lam^3"),
         "x3_min": (0.25, 0.05, 0.9, 0.01, "clamp of motor-speed estimate inside G(x)"),
-        "acc_meas": (1.0, 0.0, 1.0, 0.05, "weight of measured theta'' from the STM32 (0 = model only)"),
-        "u_lpf_hz": (0.0, 0.0, 50.0, 0.5, "low-pass on the motor command u (0 = off); smooths sensor-noise jitter"),
+        "acc_meas": (0.0, 0.0, 1.0, 0.05, "weight of measured theta'' from the STM32 (0 = model only)"),
+        "u_lpf_hz": (10.0, 0.0, 50.0, 0.5, "low-pass on the motor command u (0 = off); smooths sensor-noise jitter"),
     }
 
     def __init__(self, model, gains=None):
@@ -97,7 +117,7 @@ class SMC(Controller):
     def update(self, x: ControllerInput, ref: Reference, dt: float):
         k, phi = self.g["k"], self.g["phi"]
         s, F, G, e = self._terms(x, ref)
-        sw = _sat(s / phi) if phi > 0 else (1.0 if s > 0 else -1.0 if s < 0 else 0.0)
+        sw = _switch(s, phi, self.g.get("switch", "sat"), self.g.get("alpha", 0.7))
         u_eq = -F / G
         u_sw = -k * sw / G
         u = self._finish(u_eq + u_sw, e, dt)

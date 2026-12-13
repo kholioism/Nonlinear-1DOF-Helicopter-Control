@@ -119,6 +119,7 @@ The code implements your derivation from *Advanced Project Closed Loop SMC*: s =
 - **Moving setpoints:** the code handles them by using r′, r″ and r‴ from the prefilter. With a constant setpoint, this reduces exactly to your formula.
 - **ë comes from the model** (x3 is estimated, not measured). An 8 % thrust error alone gives about a 20° steady-state offset in simulation. The optional integral term `ki` removes it; set `ki = 0` and `phi = 0` to run the exact law from your report. Keep `ki < 2λ³`, which is the Routh condition.
 - **`phi` (boundary layer):** replaces sgn(s) with sat(s/φ), so the ESC isn't fed chattering.
+- **`switch` (sat | tanh | power):** the switching function multiplying −k/G. `sat(s/φ)` is the boundary layer, `tanh(s/φ)` is smooth everywhere (φ ≈ 7 behaves like sat with φ = 10), and `power` is the power-rate reaching law k·|s/φ|^α·sgn(s) (Gao and Hung), which pushes hard far from s = 0 and gently near it (α ≈ 0.7; below 0.5 the steep slope at s = 0 amplifies noise). Tested in simulation, all three hold and reject a push about equally well with the defaults.
 - **`x3_min`:** keeps G away from 0 (your controllability condition x3 ≠ 0).
 - **Simulated defaults:** λ = 3, k = 40, φ = 4, ki = 8. With +10 % J, +30 % b, −8 % Fmax and +15 % τ, the arm tracks with 0.0° steady-state error. A 0.15 N·m push (13 % of gravity torque) causes a 15° peak deviation. Stiffer settings (λ = 4, k = 80, ki = 20) cut that peak to 8° but react more to noise and delay. Tune on the real rig.
 

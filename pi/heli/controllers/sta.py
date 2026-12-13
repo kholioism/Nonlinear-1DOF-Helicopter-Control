@@ -9,8 +9,9 @@ Same sliding variable and the same s' = F(x) + G(x) u decomposition as the first
 
 w is continuous (the discontinuity is integrated into v), so the motor command no longer jumps
 between rails when s changes sign: s and s' are driven to zero in finite time without the
-bang-bang of k sgn(s). Classic gain rule for a perturbation of s' whose derivative is bounded by C:
-k2 > C, k1 > 1.5 sqrt(C)  (Levant; Moreno & Osorio).
+bang-bang of k sgn(s). Sufficient gains for a perturbation of s' whose derivative is bounded by C
+(Levant 1993): k2 > C and k1^2 >= 4 C (k2 + C) / (k2 - C). The defaults k1 = 20, k2 = 60 meet it for
+C <= 31 rad/s^4. Lyapunov proof: Moreno & Osorio 2012.
 
 Practical additions:
   phi    : small linear zone around s = 0. sqrt|s| has infinite slope at 0, which would amplify
@@ -31,8 +32,8 @@ class SuperTwistingSMC(SMC):
     NAME = "sta"
     PARAMS = {
         "lam": (4.0, 0.2, 20.0, 0.1, "surface pole: e decays like (1 + lam t) e^-lam t on s = 0"),
-        "k1": (20.0, 0.0, 200.0, 0.5, "proportional super-twisting gain (on sqrt|s|), > 1.5 sqrt(k2)"),
-        "k2": (60.0, 0.0, 2000.0, 1.0, "integral super-twisting gain, > bound of d/dt of the model error"),
+        "k1": (20.0, 0.0, 200.0, 0.5, "gain on sqrt|s| sgn(s); Levant: k1^2 >= 4C(k2+C)/(k2-C)"),
+        "k2": (60.0, 0.0, 2000.0, 1.0, "integral gain, v' = -k2 sgn(s); must exceed C = bound of |d/dt model error|"),
         "phi": (2.0, 0.0, 50.0, 0.1, "linear zone around s = 0 (noise), 0 = exact super-twisting"),
         "v_max": (150.0, 0.0, 1000.0, 5.0, "clamp on the integral term v (rad/s^3)"),
         "ki": (10.0, 0.0, 200.0, 0.1, "integral of e in s (removes steady offset), keep < 2 lam^3"),

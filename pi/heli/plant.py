@@ -26,6 +26,7 @@ class SerialPlant:
         self.reader = P.FrameReader()
         self.pending: collections.deque = collections.deque()
         self.dropped = 0  # state packets skipped because we fell behind
+        self.rx_bytes = 0  # every byte received, valid or not (link diagnostics)
 
     @property
     def crc_errors(self) -> int:
@@ -36,6 +37,7 @@ class SerialPlant:
         while True:
             n = self.ser.in_waiting
             chunk = self.ser.read(n if n else 1)
+            self.rx_bytes += len(chunk)
             for pkt in self.reader.feed(chunk):
                 if isinstance(pkt, P.StatePacket):
                     self.pending.append(pkt)

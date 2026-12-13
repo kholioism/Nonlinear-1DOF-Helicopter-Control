@@ -3,7 +3,8 @@
   python -m heli gui  [--sim] [-c config/local.yaml]       web GUI on http://<pi>:8080
   python -m heli run  [--sim] [-c ...] --ctrl smc --deg 80 --seconds 20 [--mode square --amp 8]
                                                              headless experiment -> logs/*.csv
-  python -m heli monitor [-c ...]                            print raw packets (wiring check)
+  python -m heli monitor [-c ...] [--raw]                    print packets (wiring check); --raw = hex bytes
+  python -m heli loopback [-c ...]                           Pi UART self-test, pin 8 jumpered to pin 10
 """
 from __future__ import annotations
 
@@ -64,25 +65,51 @@ def cmd_run(a, cfg):
 
 
 def cmd_monitor(a, cfg):
+    from . import linkcheck
     from . import protocol as P
     from .plant import SerialPlant
-    plant = SerialPlant(cfg["link"]["port"], cfg["link"]["baud"])
+    port, baud = cfg["link"]["port"], cfg["link"]["baud"]
+    print(f"port {port} at {baud} baud")
+    for w in linkcheck.preflight(port):
+        print("WARNING:", w)
+    if a.raw:
+        linkcheck.raw_dump(port, baud)
+        return
+    plant = SerialPlant(port, baud)
     seq = 0
     t_last = time.time()
+    n_pkt, last_seq = 0, None
+    bytes_mark, err_mark = 0, 0
     try:
         while True:
             pkt = plant.read_state(0.5)
             seq += 1
             plant.send_command(P.CommandPacket(seq, cfg["esc"]["us_off"], 0))  # disarmed keep-alive
             if pkt is None:
-                print("no packet (check wiring / baud / firmware)")
+                print("no packet in 0.5 s: " + linkcheck.no_packet_hint(plant.rx_bytes - bytes_mark,
+                                                                          plant.crc_errors - err_mark))
+                bytes_mark, err_mark = plant.rx_bytes, plant.crc_errors
                 continue
+            # count STM32 ticks from its own sequence number (the reader keeps only the newest packet)
+            n_pkt += 1 if last_seq is None else (pkt.seq - last_seq) & 0xFFFF
+            last_seq = pkt.seq
             if time.time() - t_last > 0.2:
+                rate = n_pkt / (time.time() - t_last)
                 t_last = time.time()
-                print(f"seq={pkt.seq:5d} t_us={pkt.t_us:10d} pot={pkt.pot_raw:5d} gyro={pkt.gyro} "
+                n_pkt = 0
+                bytes_mark, err_mark = plant.rx_bytes, plant.crc_errors
+                print(f"{rate:5.0f} pkt/s seq={pkt.seq:5d} t_us={pkt.t_us:10d} pot={pkt.pot_raw:5d} gyro={pkt.gyro} "
                       f"accel={pkt.accel} esc={pkt.esc_us} flags=0x{pkt.flags:02x} crc_err={plant.crc_errors}")
     except KeyboardInterrupt:
         pass
+    finally:
+        plant.close()
+
+
+def cmd_loopback(a, cfg):
+    from . import linkcheck
+    ok = linkcheck.loopback(cfg["link"]["port"], cfg["link"]["baud"])
+    return 0 if ok else 1
 
 
 def main(argv=None):
@@ -101,11 +128,14 @@ def main(argv=None):
     r.add_argument("--fast", action="store_true", help="(sim) run faster than real time")
     m = sub.add_parser("monitor")
     _common(m)
+    m.add_argument("--raw", action="store_true", help="print the received bytes in hex, no decoding")
+    lb = sub.add_parser("loopback", help="Pi UART self-test: unplug the STM32, jumper pin 8 to pin 10")
+    _common(lb)
     a = ap.parse_args(argv)
     cfg = load_config(a.config)
     if getattr(a, "port", None):
         cfg["link"]["port"] = a.port
-    {"gui": cmd_gui, "run": cmd_run, "monitor": cmd_monitor}[a.cmd](a, cfg)
+    return {"gui": cmd_gui, "run": cmd_run, "monitor": cmd_monitor, "loopback": cmd_loopback}[a.cmd](a, cfg)
 
 
 if __name__ == "__main__":

@@ -24,7 +24,7 @@ Angle convention everywhere: **θ = 0° with the arm hanging straight down, 90°
 pi/heli/protocol.py        packet format (mirrors firmware/include/protocol.h)
 pi/heli/plant.py           SerialPlant (STM32) and SimPlant (model + emulated firmware)
 pi/heli/estimator.py       STM32 θ/θ̇ → SI units (or the Pi-side filter modes), motor-speed observer x3
-pi/heli/controllers/       smc.py (your law), pid.py (baseline), manual.py (open loop)
+pi/heli/controllers/       smc.py (your law), sta.py (super-twisting SMC), pid.py (baseline), manual.py (open loop)
 pi/heli/reference.py       const/square/sine setpoints + 3rd-order prefilter (r, r', r'', r''')
 pi/heli/runtime.py         control loop + safety state machine
 pi/heli/gui/               web server + single-page GUI
@@ -122,6 +122,17 @@ The code implements your derivation from *Advanced Project Closed Loop SMC*: s =
 - **`x3_min`:** keeps G away from 0 (your controllability condition x3 ≠ 0).
 - **Simulated defaults:** λ = 3, k = 40, φ = 4, ki = 8. With +10 % J, +30 % b, −8 % Fmax and +15 % τ, the arm tracks with 0.0° steady-state error. A 0.15 N·m push (13 % of gravity torque) causes a 15° peak deviation. Stiffer settings (λ = 4, k = 80, ki = 20) cut that peak to 8° but react more to noise and delay. Tune on the real rig.
 
+### Smooth motor command (chattering)
+
+On the rig (13 Dec) the jitter in u came mostly from the **measured θ''** (`acc_meas`), not from sgn(s). θ'' is a derivative of the vibrating gyro signal, and the law multiplies it by about (2λ + k/φ)/G inside both s and −F/G. With ±150 deg/s² of noise on θ'' in simulation, u jumps about 17 µs per tick at `acc_meas` 0.5, and about 0.5 µs at `acc_meas` 0. In order of effect:
+
+1. **`acc_meas: 0`** uses the model's θ''. The integral term `ki` (keep it at 10–20 with λ = 4–6) removes the offset that a wrong Fmax would otherwise cause.
+2. **`u_lpf_hz`** is a first-order low-pass on u (smc and sta). 10 Hz removes most of the remaining jitter with little added lag. Below about 5 Hz the extra lag starts to hurt push recovery.
+3. **Wider `phi` with lower λ** lowers the gains that multiply the noise, at the cost of a larger deviation when the rod is pushed.
+4. **Super-twisting (`sta` controller)** is a second-order SMC: u = (−F + w)/G, w = −k1·√|s|·sgn(s) + v, v' = −k2·sgn(s). w is continuous, so u never bang-bangs between rails, and a small linear zone `phi` around s = 0 keeps √|s| from amplifying noise. In simulation it recovers from pushes about as well as the tuned smc, but it oscillates sooner if the real motor lag or delay is larger than modelled. Start from its defaults.
+
+Tested in a rig-like simulation (true Fmax 3.64 N vs model 2.8, motor 1.6–3.5× slower than modelled, 20–70 ms extra delay, ±150 deg/s² noise on θ''): smc with λ 5, k 100, φ 10, ki 15, x3_min 0.25, acc_meas 0, u_lpf_hz 10 holds 70–110° with 0.0° mean error. A 0.4 N·m push lasting 0.3 s peaks at 11–17° and settles within 1° in 3–5 s, with no rail-to-rail switching.
+
 ## Logs
 
-Every RUNNING session writes `logs/<time>_<ctrl>.csv`, one row per tick. A `.json` file next to it records the full config and every live change to gains, model or setpoint. You can download both from the GUI.
+Every RUNNING session writes `logs/<time>_<ctrl>.csv`, one row per tick (the `alpha` column is the measured θ'' from the STM32, deg/s²). A `.json` file next to it records the full config and every live change to gains, model or setpoint. You can download both from the GUI.

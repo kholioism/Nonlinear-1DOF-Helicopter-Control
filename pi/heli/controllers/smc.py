@@ -48,19 +48,23 @@ class SMC(Controller):
         "ki": (8.0, 0.0, 200.0, 0.1, "integral term in s (0 = report's surface), keep < 2 lam^3"),
         "x3_min": (0.25, 0.05, 0.9, 0.01, "clamp of motor-speed estimate inside G(x)"),
         "acc_meas": (1.0, 0.0, 1.0, 0.05, "weight of measured theta'' from the STM32 (0 = model only)"),
+        "u_lpf_hz": (0.0, 0.0, 50.0, 0.5, "low-pass on the motor command u (0 = off); smooths sensor-noise jitter"),
     }
 
     def __init__(self, model, gains=None):
         super().__init__(model, gains)
         self.z = 0.0  # integral of e
+        self.u_f = None  # low-passed u (u_lpf_hz)
 
     def reset(self):
         self.z = 0.0
+        self.u_f = None
 
-    def update(self, x: ControllerInput, ref: Reference, dt: float):
+    def _terms(self, x: ControllerInput, ref: Reference):
+        """Sliding variable s and the s' = F + G u decomposition (shared with the super-twisting law)."""
         m, g = self.m, self.g
         L, Fm, J, Mg, b, tau = m["L"], m["Fmax"], m["J"], m["Mg"], m["b"], m["tau_m"]
-        lam, k, phi = g["lam"], g["k"], g["phi"]
+        lam = g["lam"]
         th, w, x3 = x.theta, x.omega, x.x3
 
         a = (L * Fm * x3 * x3 - Mg * math.sin(th) - b * w) / J
@@ -74,12 +78,27 @@ class SMC(Controller):
         F = (-2 * L * Fm * x3 * x3 / (tau * J) - Mg * math.cos(th) * w / J - b * a / J
              + 2 * lam * (a - ref.rdd) + lam * lam * (w - ref.rd) - ref.rddd + ki * e)
         G = 2 * L * Fm * max(x3, g["x3_min"]) / (tau * J)
-        sw = _sat(s / phi) if phi > 0 else (1.0 if s > 0 else -1.0 if s < 0 else 0.0)
-        u_eq = -F / G
-        u_sw = -k * sw / G
-        u_raw = u_eq + u_sw
+        return s, F, G, e
+
+    def _finish(self, u_raw: float, e: float, dt: float) -> float:
+        """Clamp to [0, 1], optional low-pass on u, integral anti-windup."""
         u = max(0.0, min(1.0, u_raw))
+        fc = self.g.get("u_lpf_hz", 0.0)
+        if fc > 0:
+            if self.u_f is None:
+                self.u_f = u
+            self.u_f += (1 - math.exp(-2 * math.pi * fc * dt)) * (u - self.u_f)
+            u = self.u_f
         # anti-windup: stop integrating while saturated (e < 0 means arm too low -> wants more u)
         if not ((u_raw >= 1.0 and e < 0) or (u_raw <= 0.0 and e > 0)):
             self.z += e * dt
+        return u
+
+    def update(self, x: ControllerInput, ref: Reference, dt: float):
+        k, phi = self.g["k"], self.g["phi"]
+        s, F, G, e = self._terms(x, ref)
+        sw = _sat(s / phi) if phi > 0 else (1.0 if s > 0 else -1.0 if s < 0 else 0.0)
+        u_eq = -F / G
+        u_sw = -k * sw / G
+        u = self._finish(u_eq + u_sw, e, dt)
         return u, {"s": s, "u_eq": u_eq, "u_sw": u_sw, "e": e}

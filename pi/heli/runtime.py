@@ -323,7 +323,8 @@ class ControlLoop:
                 "r": math.degrees(self.ref.r), "rd": math.degrees(self.ref.rd), "u": self.u,
                 "esc_us": pkt.esc_us, "s": self.diag.get("s", float("nan")),
                 "u_eq": self.diag.get("u_eq", float("nan")), "u_sw": self.diag.get("u_sw", float("nan")),
-                "dt_ms": dt * 1e3, "rtt_ms": self.rtt_ms, "flags": pkt.flags}
+                "dt_ms": dt * 1e3, "rtt_ms": self.rtt_ms, "flags": pkt.flags,
+                "alpha": math.degrees(self.est.alpha)}
 
     def status(self) -> dict:
         h = self.dt_hist or [0.005]

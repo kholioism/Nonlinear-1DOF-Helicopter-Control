@@ -200,3 +200,54 @@ def test_measured_acceleration_fixes_stall_from_wrong_fmax():
         return math.degrees(loop.plant.th)
     assert run(0.0) < 75                 # reproduces the stall
     assert abs(run(1.0) - 90) < 1.5      # measured theta'' reaches 90 deg
+
+
+def _hold_roughness(ctrl, params, seconds=4.0):
+    """Mean |du| per tick while holding 90 deg with a noisy measured theta'' (prop vibration)."""
+    import random
+    loop = make(ctrl)
+    loop.handle({"cmd": "set_params", "name": ctrl, "params": params})
+    loop.handle({"cmd": "ref", "deg": 90})
+    loop.handle({"cmd": "start"})
+    rng, read = random.Random(3), loop.plant.read_state
+
+    def noisy(timeout):                    # +-150 deg/s^2 noise on accel[2] (theta'', 0.1 deg/s^2)
+        p = read(timeout)
+        a = list(p.accel)
+        a[2] = max(-32768, min(32767, a[2] + int(rng.gauss(0, 1500))))
+        return dataclasses.replace(p, accel=tuple(a))
+    loop.plant.read_state = noisy
+    run_for(loop, 12)
+    us, th = [], []
+    t0 = loop.t
+    while loop.t - t0 < seconds:
+        loop.step()
+        us.append(loop.u)
+        th.append(math.degrees(loop.est.theta))
+    assert loop.state == RUNNING and abs(sum(th) / len(th) - 90) < 1.0
+    return sum(abs(b - a) for a, b in zip(us, us[1:])) / len(us)
+
+
+def test_model_acceleration_and_u_lowpass_smooth_the_command():
+    """Rig 13 Dec: u jitters because the measured theta'' is noisy. acc_meas = 0 (model theta'')
+    and the u low-pass both cut the jitter a lot; the integral term still removes the offset."""
+    base = {"lam": 5, "k": 100, "phi": 10, "ki": 15, "x3_min": 0.25}
+    noisy = _hold_roughness("smc", dict(base, acc_meas=0.5))
+    model = _hold_roughness("smc", dict(base, acc_meas=0.0))
+    lpf = _hold_roughness("smc", dict(base, acc_meas=0.5, u_lpf_hz=5))
+    assert model < noisy / 5
+    assert lpf < noisy / 2
+
+
+def test_super_twisting_reaches_setpoint_and_rejects_push():
+    loop = make("sta")
+    loop.handle({"cmd": "ref", "deg": 100})
+    loop.handle({"cmd": "start"})
+    run_for(loop, 15)
+    assert loop.state == RUNNING
+    assert abs(math.degrees(loop.est.theta) - 100) < 0.5
+    loop.plant.disturbance = 0.4           # push the rod up for 0.3 s
+    run_for(loop, 0.3)
+    loop.plant.disturbance = 0.0
+    run_for(loop, 5)
+    assert abs(math.degrees(loop.est.theta) - 100) < 0.5

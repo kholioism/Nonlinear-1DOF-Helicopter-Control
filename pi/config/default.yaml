@@ -86,6 +86,18 @@ controllers:               # initial gains; all of these are live-tunable in the
     ki: 8.0                # integral term in s (0 = report's surface); keep < 2 lam^3
     x3_min: 0.25           # lower clamp on motor-speed estimate (G(x) -> 0 at q = 0)
     acc_meas: 1.0          # 1 = use the STM32's measured theta'' instead of the model's (robust to Fmax error)
+                           # noisy on a vibrating rig: 0 + ki gives a much smoother u (README, "Smooth motor command")
+    u_lpf_hz: 0.0          # first-order low-pass on u (0 = off); 10 Hz smooths jitter with little lag
+  sta:                     # super-twisting SMC (continuous u): u = (-F + w)/G, w = -k1 sqrt|s| sgn(s) + v, v' = -k2 sgn(s)
+    lam: 4.0
+    k1: 20.0
+    k2: 60.0
+    phi: 2.0               # linear zone around s = 0 so sqrt|s| does not amplify noise
+    v_max: 150.0           # clamp on v (anti-windup for long pushes)
+    ki: 10.0
+    x3_min: 0.25
+    acc_meas: 0.0
+    u_lpf_hz: 0.0
   pid:
     kp: 1.2
     ki: 0.6

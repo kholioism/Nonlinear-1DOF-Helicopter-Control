@@ -1,0 +1,573 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\graphicspath{{figures/}}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{siunitx}
+\usepackage{url}
+\usepackage{float}
+% columns end where their text ends (no stretched gaps when a figure is kept in place)
+\raggedbottom
+% slightly tighter space between floats and text
+\setlength{\textfloatsep}{12pt plus 2pt minus 2pt}
+\setlength{\dbltextfloatsep}{12pt plus 2pt minus 2pt}
+\setlength{\floatsep}{10pt plus 2pt minus 2pt}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc,fit,backgrounds,shapes.geometric}
+\sisetup{detect-all, per-mode=symbol}
+\newcommand{\sat}{\operatorname{sat}}
+\makeatletter
+\newcommand{\linebreakand}{\end{@IEEEauthorhalign}\hfill\mbox{}\par\mbox{}\hfill\begin{@IEEEauthorhalign}}
+\makeatother
+
+\begin{document}
+
+\title{Sliding Mode Control of a Nonlinear One-Degree-of-Freedom Helicopter Implemented on a Raspberry Pi and an STM32 Microcontroller}
+
+\author{\IEEEauthorblockN{Khalid Waleed}
+\IEEEauthorblockA{\textit{Mechatronics Engineering} \\
+\textit{German University in Cairo}\\
+Cairo, Egypt}
+\and
+\IEEEauthorblockN{Shahenda Mohamed}
+\IEEEauthorblockA{\textit{Mechatronics Engineering} \\
+\textit{German University in Cairo}\\
+Cairo, Egypt}
+\and
+\IEEEauthorblockN{Aly Mahmoud}
+\IEEEauthorblockA{\textit{Mechatronics Engineering} \\
+\textit{German University in Cairo}\\
+Cairo, Egypt}
+\linebreakand
+\IEEEauthorblockN{Aly Walid}
+\IEEEauthorblockA{\textit{Mechatronics Engineering} \\
+\textit{German University in Cairo}\\
+Cairo, Egypt}
+\and
+\IEEEauthorblockN{Mark George}
+\IEEEauthorblockA{\textit{Mechatronics Engineering} \\
+\textit{German University in Cairo}\\
+Cairo, Egypt}
+\and
+\IEEEauthorblockN{Adam ElKady}
+\IEEEauthorblockA{\textit{Mechatronics Engineering} \\
+\textit{German University in Cairo}\\
+Cairo, Egypt}
+}
+
+\maketitle
+
+\begin{abstract}
+This paper presents the modeling, simulation and hardware implementation of a nonlinear controller for a one-degree-of-freedom helicopter: an arm that pivots in a vertical plane and is lifted by a propeller at its tip. A third-order nonlinear model that includes gravity, viscous friction, quadratic thrust and first-order motor dynamics is built in MATLAB Simulink and used for open-loop and closed-loop simulation. Because the angle has relative degree three with respect to the motor command, an input-output linearizing sliding mode controller is designed on a third-order sliding surface, first with the Simulink sliding mode block and then as a hand-written control law with a smooth boundary layer, integral action and an error clamp. The supervisory logic is described as a finite state automaton with five run states. On the rig, an STM32 microcontroller reads the inertial sensor, estimates the angle and drives the electronic speed controller at 100 Hz, while a Raspberry Pi runs the controller in a multi-threaded C program. After tuning, the arm holds its setpoint with a root-mean-square error of 0.2 to 1 degree and rejects hand pushes of 13 to 17 degrees in a single swing.
+\end{abstract}
+
+\begin{IEEEkeywords}
+sliding mode control, one-degree-of-freedom helicopter, nonlinear control, finite state machine, Raspberry Pi, STM32, real-time embedded control
+\end{IEEEkeywords}
+
+% ===========================================================================
+\section{Introduction}
+The one-degree-of-freedom (1-DOF) helicopter is a classic laboratory plant for nonlinear control. It consists of a rigid arm that rotates about a horizontal pivot; a brushless DC motor and propeller near the tip produce a thrust that raises the arm against gravity (Fig.~\ref{fig:rig}). The plant is attractive for control education because it combines several difficulties found in real aerial vehicles: the gravity torque depends nonlinearly on the angle, the thrust is proportional to the square of the rotor speed, the motor responds with a lag, and the actuator can only push the arm up (the arm is pulled down by gravity alone). An equilibrium above the horizontal is open-loop unstable, so feedback is necessary for any useful operating point.
+
+An earlier version of this rig measured the angle with a potentiometer and used a PID controller. In this project the rig was rebuilt around the architecture required by the course: an STM32F103 microcontroller interfaces the sensor and the actuator and handles all real-time and safety functions, while a Raspberry Pi~4B computes the nonlinear control law in a multi-threaded C program. The controller is a sliding mode controller (SMC)~\cite{utkin1977,slotine1991}, chosen for its robustness to the large model uncertainty of a low-cost rig (motor and electronic speed controller (ESC) characteristics, friction, cable drag).
+
+The paper is organized as follows. Section~\ref{sec:model} derives the mathematical model and its Simulink implementation. Section~\ref{sec:control} presents the closed-loop control method and defines the discrete states and transitions of the system. Section~\ref{sec:results} shows and discusses the simulation results, and Section~\ref{sec:exp} describes the hardware, the experimental setup and the measured closed-loop response. Section~\ref{sec:concl} concludes.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[scale=1.0, >=Stealth, font=\footnotesize]
+  % stand
+  \fill[gray!25] (-0.35,-2.2) rectangle (0.35,0);
+  \draw (-0.35,-2.2) rectangle (0.35,0);
+  \fill[gray!45] (-1.0,-2.35) rectangle (1.0,-2.2);
+  % references: hanging (0 deg) and horizontal (90 deg)
+  \draw[dashed, gray] (0,0) -- (4.6,0) node[right, gray!60!black] {$90^\circ$};
+  \draw[dashed, gray] (0,0) -- (0,-1.6);
+  \node[left, gray!60!black] at (-0.35,-1.5) {$0^\circ$};
+  % arm at 110 deg (20 deg above the horizontal)
+  \def\ang{20}
+  \draw[line width=2.2pt, brown!70!black] (0,0) -- (\ang:4.1);
+  \fill[white] (0,0) circle (0.09); \draw (0,0) circle (0.09);
+  % motor and propeller at L
+  \coordinate (M) at (\ang:3.8);
+  \fill[blue!50!black, rotate around={\ang:(M)}] ($(M)+(-0.16,0.0)$) rectangle ($(M)+(0.16,0.28)$);
+  \draw[very thick, rotate around={\ang:(M)}] ($(M)+(-0.55,0.33)$) -- ($(M)+(0.55,0.33)$);
+  % thrust
+  \draw[->, very thick, red!70!black] ($(M)+(\ang+90:0.45)$) -- ++(\ang+90:0.95) node[above right=-1pt] {$F=F_{\max}q^2$};
+  % gravity at centre of mass
+  \coordinate (G) at (\ang:1.6);
+  \fill (G) circle (0.05);
+  \draw[->, very thick] (G) -- ++(0,-1.0) node[below] {$m g$};
+  % angle arc, measured from the hanging position
+  \draw[->] (0,-0.75) arc (-90:\ang:0.75);
+  \node at (-25:1.0) {$\theta$};
+  % lengths
+  \draw[|<->|, gray!60!black] ($(0,0)+(\ang+90:0.42)$) -- ($(M)+(\ang+90:0.42)$) node[pos=0.45, above left=-2pt] {$L$};
+  % rest stop
+  \draw[dotted, thick] (0,0) -- (-50:1.8) node[below right=-1pt] {rest stop, $40^\circ$};
+  \node at (-0.75,0.25) {pivot};
+  \fill[green!40!black, rotate around={\ang:(\ang:2.6)}] ($(\ang:2.6)+(-0.12,0.05)$) rectangle ($(\ang:2.6)+(0.12,0.16)$);
+  \node[below right=-1pt, green!30!black] at (\ang:2.6) {IMU};
+\end{tikzpicture}
+\caption{The 1-DOF helicopter. The arm angle $\theta$ is measured from the hanging position: $0^\circ$ when the arm hangs straight down, $90^\circ$ at the horizontal, increasing as the propeller end rises (drawn at $110^\circ$). The propeller thrust acts perpendicular to the arm at distance $L$ from the pivot; gravity acts at the centre of mass. The arm rests on a stop at about $40^\circ$.}
+\label{fig:rig}
+\end{figure}
+
+% ===========================================================================
+\section{System Model}\label{sec:model}
+\subsection{Description and assumptions}
+The arm angle $\theta$ is measured from the hanging position: $\theta=0$ when the arm hangs straight down, $\theta=90^\circ$ at the horizontal, and $\theta$ grows as the propeller end rises. The arm rests on a mechanical stop at about $40^\circ$. The pivot is treated as a revolute joint with viscous friction; the arm, motor and cables are lumped into one rigid body with moment of inertia $J$ about the pivot and gravity moment coefficient $M_g = m g\,r_{cm}$. The thrust is perpendicular to the arm and proportional to the square of the normalized motor speed $q\in[0,1]$, $F = F_{\max} q^2$. The motor and ESC together are modeled as a first-order lag from the normalized command $u\in[0,1]$ to $q$. Aerodynamic drag on the arm, propeller ground effect and cable stiffness are neglected and appear as model uncertainty.
+
+\subsection{Equations of motion}
+The moment balance about the pivot and the motor lag give
+\begin{align}
+J\ddot{\theta} &= L F_{\max} q^2 - M_g\sin\theta - b\,\dot{\theta}, \label{eq:eom}\\
+\tau_m \dot{q} &= u - q, \label{eq:motor}
+\end{align}
+where $L$ is the distance from the pivot to the rotor, $b$ the viscous friction coefficient and $\tau_m$ the motor time constant. With the state $x = [x_1, x_2, x_3]^T = [\theta, \dot\theta, q]^T$,
+\begin{equation}
+\dot{x} = \begin{bmatrix} x_2\\[2pt] \dfrac{L F_{\max} x_3^2 - M_g\sin x_1 - b x_2}{J}\\[6pt] \dfrac{u - x_3}{\tau_m}\end{bmatrix},\qquad y = x_2 .
+\label{eq:ss}
+\end{equation}
+The model is nonlinear through the $\sin x_1$ gravity term and the $x_3^2$ thrust term. The controlled variable is the angle $x_1=\theta$, but the measured output while the motor runs is the gyroscope rate $y=x_2=\dot\theta$ (Section~\ref{sec:obs}).
+
+\subsection{Equilibria and local stability}
+Setting the derivatives in \eqref{eq:ss} to zero gives, for any angle $\theta_e\in(0^\circ,180^\circ)$, the hover command
+\begin{equation}
+u_e = q_e = \sqrt{\frac{M_g\sin\theta_e}{L F_{\max}}}.
+\label{eq:ueq}
+\end{equation}
+Linearizing \eqref{eq:ss} about $(\theta_e, 0, q_e)$ gives
+\begin{equation}
+A = \begin{bmatrix} 0 & 1 & 0\\ -\dfrac{M_g\cos\theta_e}{J} & -\dfrac{b}{J} & \dfrac{2 L F_{\max} q_e}{J}\\ 0 & 0 & -\dfrac{1}{\tau_m}\end{bmatrix}.
+\label{eq:lin}
+\end{equation}
+Below the horizontal ($\theta_e<90^\circ$) the gravity stiffness $-M_g\cos\theta_e/J$ is negative and the arm behaves as a lightly damped pendulum. Above the horizontal it is positive and one eigenvalue becomes real and positive. With the nominal parameters of Table~\ref{tab:params}, the eigenvalues are $-0.40\pm 2.29j$ and $-6.25$ at $\theta_e=70^\circ$, but $+1.96$, $-2.76$ and $-6.25$ at $\theta_e=110^\circ$. Equilibria above the horizontal are therefore open-loop unstable.
+
+\subsection{Controllability}\label{sec:ctrb}
+With $\dot x = f_0(x) + g_u u$, $g_u=[0,0,1/\tau_m]^T$, $k_F = LF_{\max}/J$, $k_g = M_g/J$ and $k_b = b/J$, the Lie brackets of the drift and the input field are
+\begin{align}
+\operatorname{ad}_{f_0} g_u &= [\,0,\ -2k_Fx_3/\tau_m,\ 1/\tau_m^2\,]^T,\nonumber\\
+\operatorname{ad}^2_{f_0} g_u &= [\,2k_Fx_3/\tau_m,\ -2k_Fk_bx_3/\tau_m,\ 1/\tau_m^3\,]^T,\nonumber
+\end{align}
+and $\det[g_u,\ \operatorname{ad}_{f_0}g_u,\ \operatorname{ad}^2_{f_0}g_u] = 4k_F^2x_3^2/\tau_m^3$. The accessibility rank condition~\cite{hermann1977} thus holds wherever the rotor turns ($x_3\neq0$), which is also the condition $g(x)\neq0$ for $\theta$ to have relative degree $n=3$ (Section~\ref{sec:control}), so that linearization leaves no zero dynamics. For \eqref{eq:lin} with $B=[0,0,1/\tau_m]^T$,
+\begin{equation}
+\det\,[B,\ AB,\ A^2B] = -4k_F^2q_e^2/\tau_m^3 \neq 0
+\label{eq:ctrb}
+\end{equation}
+($-5.5\times10^6$ at $70^\circ$ and $110^\circ$ with the rig parameters), so the system is locally controllable around every hover equilibrium. The hover command (0.40--0.48 for $45^\circ$--$135^\circ$) lies inside $[0,1]$; for large deviations, however, the arm can be driven down only by gravity.
+
+\subsection{Measured output and observability}\label{sec:obs}
+Observability is tested with the Lie derivatives of the outputs along \eqref{eq:ss}~\cite{hermann1977}: the rows of $O(x)$ are the gradients of the outputs and of enough of their derivatives to give $n=3$ rows. Table~\ref{tab:obs} summarizes the results. The rig's only sensor is the MPU6050 IMU on the arm: its gyroscope measures $\dot\theta$, and its accelerometer, at a distance $r$ from the pivot, measures the specific force along and across the arm,
+\begin{equation}
+f_r = -r\dot\theta^2 - g\cos\theta,\qquad f_t = r\ddot\theta + g\sin\theta.
+\label{eq:acc}
+\end{equation}
+
+\emph{Gyroscope and accelerometer.} For $y=[\dot\theta,\ f_r]$ the rows $\nabla y_1$, $\nabla y_2$, $\nabla\dot y_1$ give
+\begin{equation}
+O = \begin{bmatrix} 0 & 1 & 0\\ g\sin x_1 & -2rx_2 & 0\\ -k_g\cos x_1 & -k_b & 2k_Fx_3\end{bmatrix},
+\label{eq:obs_acc}
+\end{equation}
+with $\det O = -2gk_Fx_3\sin x_1$: nonzero for every rotor speed $x_3>0$ and angle $0<\theta<180^\circ$, the horizontal included, and independent of $r$. With the gyroscope bias $\beta$ as a fourth state ($y_1=\dot\theta+\beta$) the rank stays full, with a condition number of 130--155 at hover between $45^\circ$ and $135^\circ$. With the accelerometer, the states and the gyroscope bias are all observable.
+
+\emph{Gyroscope only.} While the motor runs, propeller vibration swamps the accelerometer and the STM32 propagates the angle from the gyroscope alone (Section~\ref{sec:exp}), so in flight $y=\dot\theta$ and
+\begin{equation}
+\det O_{\dot\theta} = \frac{2k_Fk_g}{\tau_m}\left[\tau_m x_2x_3\sin x_1 - (2x_3-u)\cos x_1\right].
+\label{eq:obs}
+\end{equation}
+At hover ($x_2=0$, $u=x_3=q_e$) this is $-2k_Fk_gq_e\cos\theta_e/\tau_m$, zero at $\theta_e=90^\circ$: at the horizontal, the main operating point, an angle offset leaves no trace in the gyroscope signal. Elsewhere the model is only locally observable, since $\theta_e$ and $180^\circ-\theta_e$ need the same hover command and give the same output at rest, and the bias is only weakly observable (Table~\ref{tab:obs}). The model is therefore \emph{not fully observable} from the gyroscope alone. On the rig the angle is the gyroscope integral started from the accelerometer angle on the rest stop, so its error is not corrected in flight, and the controller, which regulates the estimate, cannot reject it. The rotor speed $q$ is reconstructed from the stable motor model \eqref{eq:motor}. In Simulink the controller receives the full state.
+
+\subsection{Parameters}
+Table~\ref{tab:params} lists two parameter sets. The nominal set comes from the mass distribution of the arm estimated in the first project milestone and is the one used in the Simulink model. The rig set is the one the controller on the Raspberry Pi uses; it was updated after the first hardware tests so that the hover command predicted by \eqref{eq:ueq} matches the measured one (an ESC pulse near \SI{1200}{\micro\second} at the horizontal, i.e.\ $u_e\approx 0.44$--$0.52$) and the motor-off pendulum frequency $\sqrt{M_g/J}\approx\SI{6.1}{\radian\per\second}$. The difference between the two sets illustrates how uncertain the plant is, and motivates a robust controller.
+
+\begin{table}[t]
+\caption{Model parameters}
+\label{tab:params}
+\centering
+\begin{tabular}{@{}llll@{}}
+\toprule
+Symbol & Meaning & Nominal & Rig controller \\
+\midrule
+$L$ & pivot-to-rotor distance & \SI{0.72}{\metre} & \SI{0.30}{\metre} \\
+$J$ & moment of inertia & \SI{0.0753}{\kilogram\metre\squared} & \SI{0.00747}{\kilogram\metre\squared} \\
+$M_g$ & gravity moment coefficient & \SI{1.188}{\newton\metre} & \SI{0.277}{\newton\metre} \\
+$b$ & viscous friction & \SI{0.060}{\newton\metre\second} & \SI{0.006}{\newton\metre\second} \\
+$F_{\max}$ & thrust at $q=1$ & \SI{2.8}{\newton} & \SI{4.0}{\newton} \\
+$\tau_m$ & motor time constant & \SI{0.16}{\second} & \SI{0.16}{\second} \\
+\midrule
+\multicolumn{4}{@{}l}{ESC map on the rig: $u\in[0,1] \mapsto 1080 + 270u$ \si{\micro\second}; \SI{1000}{\micro\second} = motor off.}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\caption{Observability for different measured outputs}
+\label{tab:obs}
+\centering
+\footnotesize
+\begin{tabular}{@{}lll@{}}
+\toprule
+Output $y$ & $\det O$ & Observable \\
+\midrule
+$\theta$ (angle sensor) & $2k_Fx_3$ & for $x_3>0$ \\
+$\dot\theta$ (gyroscope) & \eqref{eq:obs} & locally; not at $90^\circ$ \\
+$\dot\theta+\beta$ (with bias) & -- & weakly (cond.\ $4$--$9\times10^3$) \\
+$[\dot\theta,\ f_r]$ & $-2gk_Fx_3\sin x_1$ & for $x_3>0$, $0<\theta<180^\circ$ \\
+$[\dot\theta,\ f_r,\ f_t]$ & $-2gk_Frx_3\sin x_1$ & same, no derivatives \\
+$[\dot\theta+\beta,\ f_r]$ & $2g^2k_Fq_e\sin^2\theta_e$$^{a}$ & yes, with $\beta$ (cond.\ 130--155) \\
+\bottomrule
+\multicolumn{3}{@{}l}{$^{a}$At a hover equilibrium; condition numbers with the rig parameters.}
+\end{tabular}
+\end{table}
+
+\subsection{Simulink implementation}
+The model \eqref{eq:ss} is implemented in Simulink as a \emph{Helicopter Model} subsystem: a MATLAB Function block evaluates $\dot x$ and a vector Integrator with an external initial condition ($\theta(0)=45^\circ$, $\dot\theta(0)=0$, $q(0)=0$) integrates it with a variable-step solver. The outputs $\theta$, $\dot\theta$ and $q$ are routed with Goto/From tags to the controller, to scopes and to a live animation of the arm. For the open-loop tests the input $u$ is a prescribed signal; for the closed-loop tests it is the controller output limited to $[0,1]$ by a Saturation block. A dashboard slider bound to the reference constant lets the user move the setpoint between $45^\circ$ and $135^\circ$ while the simulation runs. (The Simulink file measures the angle from the horizontal, so its gravity term is written $M_g\cos$ and its angles are $90^\circ$ lower; all results in this paper use the convention of Fig.~\ref{fig:rig}.)
+
+% ===========================================================================
+\section{Closed-loop control}\label{sec:control}
+\subsection{Method: input-output linearizing sliding mode control}
+The controlled variable $\theta$ has relative degree three with respect to $u$: $u$ first appears in the third derivative of $\theta$. Differentiating \eqref{eq:eom} and substituting \eqref{eq:motor} gives
+\begin{equation}
+\dddot{\theta} = f(x) + g(x)\,u, \label{eq:io}
+\end{equation}
+\begin{align}
+f(x) &= -\frac{2 L F_{\max} x_3^2}{J\tau_m} - \frac{M_g x_2 \cos x_1 + b\,a(x)}{J}, \\
+g(x) &= \frac{2 L F_{\max} x_3}{J\tau_m}, \qquad a(x) = \ddot\theta = \dot x_2 .
+\end{align}
+The input gain $g(x)$ is positive whenever the rotor turns ($x_3>0$) and vanishes when it is stopped, which is the main singularity of the design.
+
+Let $r(t)$ be the angle reference and $e=\theta-r$ the tracking error. The sliding variable is chosen as a stable third-order combination of the error,
+\begin{equation}
+s = \ddot e + 2\lambda\dot e + \lambda^2 e + k_i\!\int_0^t e\,d\sigma, \qquad \lambda>0, \label{eq:s}
+\end{equation}
+so that on the surface $s=0$ the error obeys $p^3 + 2\lambda p^2 + \lambda^2 p + k_i = 0$, which is Hurwitz for $0\le k_i<2\lambda^3$ (Routh); with $k_i=0$ the error decays with a double pole at $-\lambda$. Using \eqref{eq:io}, $\dot s = F(x,t) + G(x)u$ with
+\begin{equation}
+F = f(x) - \dddot r + 2\lambda(\ddot\theta-\ddot r) + \lambda^2(\dot\theta-\dot r) + k_i e,\quad G = g(x).
+\end{equation}
+The control law
+\begin{equation}
+u = -\frac{F}{G} - \frac{k}{G}\,\psi\!\left(\frac{s}{\phi}\right) \label{eq:u}
+\end{equation}
+gives $\dot s = -k\,\psi(s/\phi)$ for the nominal model. With $\psi=\operatorname{sgn}$ and the Lyapunov function $V = s^2/2$, $\dot V = -k|s| \le 0$, and if $k$ exceeds the bound on the model error in $F$ (normalized by $G$) the surface is reached in finite time and kept, which is the robustness property of SMC~\cite{utkin1977,slotine1991,edwards1998}. A smooth switching function, $\psi=\tanh$, replaces the sign function inside a boundary layer of width $\phi$ to avoid chattering of the ESC command, at the price of a small residual error~\cite{slotine1983}.
+
+\subsection{Simulink design}
+In the Simulink model the law \eqref{eq:u} is realized with the \emph{Sliding Mode Controller (Reaching Law)} block of Simulink Control Design~\cite{mw_smc} in tracking mode. The block works on the system $\dot z = f_z(z) + g_z(z) u$ with $z = [\theta, \dot\theta, \ddot\theta]^T$, whose drift $f_z$ and input vector $g_z = [0,0,g(x)]^T$ are computed by two MATLAB Function blocks from \eqref{eq:io}. The sliding variable is $s = C^T(z_{\text{ref}} - z)$ with $C = [4, 4, 1]^T$, i.e.\ $s = -(\ddot e + 4\dot e + 4 e)$, which corresponds to \eqref{eq:s} with $\lambda = 2$ and $k_i=0$. The block uses the constant-rate reaching law $\dot s = -\eta\tanh(s/\Phi)$ (boundary layer option \emph{Hyperbolic Tangent}) with $\eta = 50$ and $\Phi = 0.2$. The drift function of the model also contains the term $2\lambda'\ddot\theta + \lambda'^2\dot\theta$ with $\lambda'=4$; near the surface, where $\tanh(s/\Phi)\approx s/\Phi$, the closed-loop error poles are then $-2.00$, $-1.94$ and $-258$, so the response remains that of the double pole at $-2$.
+
+\subsection{Controller implemented on the rig}
+On hardware, \eqref{eq:s}--\eqref{eq:u} are coded directly in C (Section~\ref{sec:exp}) with $\psi=\tanh$ and the following practical additions, each motivated by a problem observed on the rig:
+\begin{itemize}
+\item \emph{Integral action} $k_i$ removes the steady offset caused by thrust and friction errors; the integrator is frozen while $u$ is saturated in the direction of the error, and $k_i$ is limited to $1.9\lambda^3$.
+\item \emph{Measured acceleration}: $\ddot\theta$ in $s$ and $F$ is the blend $\beta\,\ddot\theta_{\text{meas}} + (1-\beta)\,a(x)$ of the STM32's filtered measurement and the model value, which removes the bias of $a(x)$ when the thrust model is wrong.
+\item \emph{Gain floor}: $G$ is evaluated with $\max(x_3, x_{3,\min})$ so the feedback does not blow up at low rotor speed, while the motor-drag term of $F$ keeps the true $x_3$.
+\item \emph{Error clamp}: $|e|$ is limited to $e_{\max}$ inside $s$. After a large push the arm then returns at about $\lambda e_{\max}/2$, slow enough for gravity to brake it, because the propeller cannot pull the arm down.
+\item \emph{Command filter}: a first-order low-pass filter on $u$ (\SI{10}{\hertz}).
+\item \emph{Motor-speed observer}: $q$ is not measured, so $x_3$ is estimated by integrating \eqref{eq:motor} with the pulse the STM32 reports it applied.
+\item \emph{Reference prefilter}: setpoint changes pass through $\omega_r^3/(p+\omega_r)^3$, which gives smooth $r,\dot r,\ddot r,\dddot r$. During lift-off the filtered target may lead the measured angle by at most \SI{10}{\degree} (reference governor) and $\omega_r$ is capped at \SI{2}{\radian\per\second}, so the reference does not run away while the arm still sits on its stop.
+\end{itemize}
+Table~\ref{tab:gains} lists the gains used in the final experiments.
+
+\begin{table}[t]
+\caption{Sliding mode gains used on the rig (final set)}
+\label{tab:gains}
+\centering
+\begin{tabular}{@{}lll@{}}
+\toprule
+Parameter & Symbol & Value \\
+\midrule
+surface bandwidth & $\lambda$ & \SI{10}{\per\second} \\
+switching gain & $k$ & \SI{250}{\radian\per\second\cubed} \\
+boundary layer ($\tanh$) & $\phi$ & \SI{18}{\radian\per\second\squared} \\
+integral gain & $k_i$ & \SI{67}{\per\second\cubed} \\
+measured-acceleration weight & $\beta$ & 0.65 \\
+rotor-speed floor & $x_{3,\min}$ & 0.25 \\
+error clamp & $e_{\max}$ & \SI{5}{\degree} \\
+command low-pass & -- & \SI{10}{\hertz} \\
+prefilter bandwidth & $\omega_r$ & 0.7--\SI{4}{\radian\per\second} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Discrete states and transitions}
+The continuous controller is embedded in a supervisory finite state automaton (FSA) that decides when the motor may run. Its five states are listed in Table~\ref{tab:fsa} and drawn in Fig.~\ref{fig:fsa}; only the control thread of the Pi program changes the state. The STM32 runs a matching lower-level automaton (disarmed, arming, armed and a latched fault) that it enforces on its own: it holds the ESC at idle for \SI{2}{\second} before accepting throttle, cuts the motor if no valid command arrives for \SI{100}{\milli\second}, if the angle leaves the \SIrange{20}{160}{\degree} band for \SI{50}{\milli\second}, or if the IMU fails, and latches these faults until the Pi clears them. The RUNNING state contains two sub-states of the reference generator: LIFT-OFF, in which the governor (and, after \emph{start}, the bandwidth cap) is active, and TRACKING, entered when the arm first comes within \SI{2}{\degree} of the setpoint; a new setpoint re-activates the governor.
+
+\begin{table}[t]
+\caption{Run states and transitions of the supervisory FSA (a transition fires when its event occurs and the guard in brackets holds)}
+\label{tab:fsa}
+\centering
+\footnotesize
+\begin{tabular}{@{}p{0.36\columnwidth}p{0.58\columnwidth}@{}}
+\toprule
+\multicolumn{2}{@{}l}{\textbf{States}}\\
+DISARMED & ESC at \SI{1000}{\micro\second} (off); reference follows $\theta$ \\
+ARMING & ESC held at idle by the STM32 for \SI{2}{\second} \\
+ARMED & motor at idle, waiting for \emph{start} \\
+RUNNING & SMC closes the loop; logging on \\
+FAULT & motor off until an operator \emph{reset} \\
+\midrule
+\multicolumn{2}{@{}l}{\textbf{Transitions} (event [guard])}\\
+DISARMED$\to$ARMING & \emph{arm} [packets arriving, IMU ok, angle known, no latched STM32 fault] \\
+ARMING$\to$ARMED & STM32 reports armed \\
+ARMED$\to$RUNNING & \emph{start}; controller reset, reference snapped to $\theta$ \\
+RUNNING$\to$ARMED & \emph{stop} \\
+any armed$^{a}\to$DISARMED & \emph{disarm} (GUI, console, Ctrl-C) \\
+any armed$^{a}\to$FAULT & link timeout (\SI{50}{\milli\second}), STM32 watchdog or angle-limit flag, STM32 disarmed by itself, IMU lost for 10 ticks, $\theta$ outside the soft limits (RUNNING), not armed \SI{4}{\second} after \emph{arm} (ARMING) \\
+FAULT$\to$DISARMED & \emph{reset}; also clears the STM32 latch \\
+\bottomrule
+\multicolumn{2}{@{}l}{$^{a}$ARMING, ARMED or RUNNING.}
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[>=Stealth, font=\scriptsize,
+  st/.style={draw, rounded corners=3pt, minimum width=1.9cm, minimum height=0.6cm, fill=blue!6, align=center},
+  sub/.style={draw, rounded corners=2pt, minimum width=1.25cm, minimum height=0.45cm, fill=white, align=center, font=\tiny},
+  tl/.style={font=\tiny, align=center, fill=white, inner sep=1pt}]
+  \node[st] (dis) at (0,0) {DISARMED};
+  \node[st] (arming) at (0,-1.3) {ARMING};
+  \node[st] (armed) at (0,-2.6) {ARMED};
+  \node[sub] (lift) at (-0.85,-4.75) {LIFT-OFF};
+  \node[sub] (trk) at (0.85,-4.75) {TRACKING};
+  \node[font=\scriptsize] (rl) at (0,-3.85) {RUNNING};
+  \node[font=\tiny] (cond) at (0,-5.2) {LIFT-OFF$\to$TRACKING when $|e|<2^\circ$};
+  \begin{scope}[on background layer]
+    \node[draw, rounded corners=3pt, fill=blue!6, fit=(lift)(trk)(rl)(cond), inner sep=2pt] (run) {};
+  \end{scope}
+  \draw[->] (lift) -- (trk);
+  \node[st, fill=red!8] (flt) at (3.3,-2.6) {FAULT};
+  \draw[->] (dis) -- node[right, font=\tiny, align=left] {arm [link, IMU, angle ok]} (arming);
+  \draw[->] (arming) -- node[right, font=\tiny] {STM32 armed (2 s)} (armed);
+  \draw[->] ([xshift=-4mm]armed.south) -- node[left, font=\tiny] {start} ([xshift=-4mm]run.north);
+  \draw[->] ([xshift=4mm]run.north) -- node[right, font=\tiny] {stop} ([xshift=4mm]armed.south);
+  \draw[->, red!60!black] (arming.east) -- node[above, sloped, font=\tiny] {timeout 4 s} (flt.north west);
+  \draw[->, red!60!black] (armed.east) -- node[above, font=\tiny] {fault} (flt.west);
+  \draw[->, red!60!black] (run.east) -| node[pos=0.3, above, font=\tiny] {fault} (flt.south);
+  \draw[->] (flt.north) |- node[pos=0.75, above, font=\tiny] {reset} (dis.east);
+  \draw[->, gray!50!black] (run.west) -- ++(-0.6,0) |- node[pos=0.25, left, font=\tiny, align=right] {disarm\\(from any\\armed state)} (dis.west);
+\end{tikzpicture}
+\caption{Supervisory finite state automaton of the Pi control program. Faults: link timeout, STM32 watchdog or angle-limit flag, unexpected STM32 disarm, IMU loss, soft angle limits. Disarm is possible from ARMING, ARMED and RUNNING.}
+\label{fig:fsa}
+\end{figure}
+
+% ===========================================================================
+\section{Simulation results}\label{sec:results}
+\subsection{Open-loop response}
+Fig.~\ref{fig:ol} shows the open-loop response of the nominal model. In Fig.~\ref{fig:ol}a the input is fixed at the hover value $u=0.744$, which by \eqref{eq:ueq} balances the arm at both $70^\circ$ and $110^\circ$. Started at $67^\circ$ or $73^\circ$, the arm oscillates at about \SI{0.36}{\hertz} and settles at $70^\circ$, as predicted by the complex eigenvalues $-0.40\pm2.29j$. Started at $113^\circ$, it diverges and reaches the $160^\circ$ limit after \SI{1.53}{\second}; started at $107^\circ$ it falls through the horizontal and ends at the stable equilibrium below it. This confirms the instability of the upper equilibria found from \eqref{eq:lin}.
+
+Figs.~\ref{fig:ol}b and~\ref{fig:ol}c show the inputs and outputs for changes of the command from the $70^\circ$ equilibrium. A $2\%$ decrease or increase of $u$ moves the arm to $64.5^\circ$ and $77.4^\circ$ after \SI{8}{\second}; because the thrust grows with $q^2$, a small change of command produces a large change of angle, and the response is asymmetric. A $3\%$ pulse lasting \SI{0.6}{\second} lifts the arm to $79.8^\circ$; the arm keeps moving after the pulse because of its inertia and the motor lag, swings down to $65.1^\circ$ and is still oscillating at $70.8^\circ$ after \SI{8}{\second}. The weak damping and the instability above the horizontal show why the arm cannot be positioned by a fixed command.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_openloop.png}
+\caption{Open-loop simulation of the nominal model. (a) Fixed input $u=0.744$ from four starting angles: below the horizontal the arm settles at $70^\circ$; above it the equilibrium is unstable. (b) Input $u(t)$: steps of $\pm2\%$ at \SI{1}{\second} and a $+3\%$ pulse from 1.0 to \SI{1.6}{\second}. (c) Resulting angle.}
+\label{fig:ol}
+\end{figure}
+
+\subsection{Closed-loop response of the Simulink design}
+Fig.~\ref{fig:smc_sim} shows the closed-loop response of the Simulink model from rest at $45^\circ$ with the motor stopped, for setpoint steps to $135^\circ$, $90^\circ$ (at \SI{6}{\second}) and $60^\circ$ (at \SI{11}{\second}). Every step settles within $2\%$ in 3.0--\SI{3.5}{\second} without overshoot, and the final error is below \SI{0.03}{\degree}. Because $q(0)=0$, $g(x)$ is zero at the start, the command saturates at $u=1$ for \SI{0.12}{\second} and the arm first drops to $32^\circ$ while the rotor spins up (on the rig the rest stop at $40^\circ$ prevents this). Fig.~\ref{fig:sconv} shows how the sliding variable converges. After the first step $s$ starts at 17.4 and enters the boundary layer $|s|<\Phi$ after \SI{0.65}{\second}; after the later steps it starts at $-3.1$ and $-2.1$ and enters within 0.08 and \SI{0.05}{\second}. It never leaves the layer again, so the system is in sliding mode and the angle follows the error dynamics designed by $C$. With $\sigma=\dot e+2e$, $s=-(\dot\sigma+2\sigma)$, so the surface $s=0$ is the straight line $\dot\sigma=-2\sigma$ in the $(\sigma,\dot\sigma)$ plane (Fig.~\ref{fig:sconv}b). Each trajectory first moves to this line (reaching phase; after the first step it moves away at first while the rotor spins up and the arm falls) and then slides along it to the origin, with the double pole at $-2$. Each setpoint step is a jump in $z_{\text{ref}}$ and produces a short spike of $s$ and $u$; on the rig this is avoided by the reference prefilter. In steady state $u$ equals the hover command of \eqref{eq:ueq} (0.646 at $135^\circ$, 0.714 at $60^\circ$), so the arm is held at angles above the horizontal that are open-loop unstable.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_simulink_smc.png}
+\caption{Closed-loop simulation of the Simulink SMC design ($C=[4,4,1]^T$, $\eta=50$, $\tanh$ boundary layer with $\Phi=0.2$). (a) Angle and setpoint. (b) Command $u$ and rotor speed $q$.}
+\label{fig:smc_sim}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_sliding_conv.png}
+\caption{Convergence to the sliding surface in the Simulink design for the three steps of Fig.~\ref{fig:smc_sim}, each from its own start. (a) Sliding variable $s$ on a symmetric logarithmic axis, linear inside the boundary layer (shaded); dots mark the entry into the layer. (b) Phase plane of $\sigma=\dot e+2e$: the surface $s=-(\dot\sigma+2\sigma)=0$ is the dashed line; circles mark the start of each step.}
+\label{fig:sconv}
+\end{figure}
+
+\subsection{Deployed controller with model mismatch}
+Before running on hardware, the C program of Section~\ref{sec:exp} was run against its built-in plant emulator, which exchanges the same serial packets as the STM32 at \SI{100}{\hertz}. The emulated plant uses the rig parameter set of Table~\ref{tab:params} with deliberate errors ($J$ +10\%, $b$ +30\%, $F_{\max}$ $-8\%$, $\tau_m$ +15\%), sensor noise and mechanical stops, and the controller uses the gains of Table~\ref{tab:gains}. Fig.~\ref{fig:sil} shows a lift-off from the $40^\circ$ stop to $110^\circ$, a torque pulse of $-0.15$~N\,m for \SI{0.3}{\second}, a setpoint change to $70^\circ$ and a pulse of $+0.15$~N\,m. Before the first pulse the root-mean-square (RMS) error is \SI{0.11}{\degree}. The pulses deflect the arm by $-15.4^\circ$ and $+14.1^\circ$; it comes back with a rebound of about \SI{2.5}{\degree} and is again within \SI{1}{\degree} of the setpoint after \SI{2.5}{\second} and \SI{2.3}{\second}. The command $u$ stays smooth except during the pulses, showing that the boundary layer and the command filter suppress chattering despite the model errors.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_sil.png}
+\caption{Software-in-the-loop simulation of the C controller against an emulated rig with model errors. (a) Angle and filtered setpoint. (b) Command $u$. Torque pulses of $\mp0.15$~N\,m are applied at 42 and \SI{80}{\second}.}
+\label{fig:sil}
+\end{figure}
+
+\subsection{Simulation of the discrete states}
+The FSA of Fig.~\ref{fig:fsa} was simulated by driving the same program and emulator through a session of operator commands (Fig.~\ref{fig:fsa_sim}): \emph{arm} moves DISARMED to ARMING, the emulated STM32 reports armed \SI{2}{\second} later, and \emph{start} enters RUNNING and lifts the arm. A large torque pulse ($0.5$~N\,m for \SI{0.8}{\second}) then throws the arm past the $135^\circ$ soft limit; the FSA enters FAULT, the ESC command falls to \SI{1000}{\micro\second} at once and the arm drops to its stop. After \emph{reset}, \emph{arm} and \emph{start} the loop runs again with a $70^\circ$ setpoint, and \emph{stop} and \emph{disarm} return the system to ARMED and DISARMED. Every transition of Table~\ref{tab:fsa} that the session triggers behaves as specified.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_fsa_sim.png}
+\caption{Simulated operating session. (a) Run state. (b) Angle and setpoint; the push at \SI{32}{\second} exceeds the soft limit and triggers FAULT. (c) ESC pulse width commanded by the FSA and the controller.}
+\label{fig:fsa_sim}
+\end{figure}
+
+% ===========================================================================
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[>=Stealth, font=\scriptsize,
+  box/.style={draw, rounded corners=2pt, fill=white, align=center, minimum height=0.62cm, inner sep=2pt},
+  grp/.style={draw, rounded corners=4pt, inner sep=6pt},
+  lbl/.style={font=\tiny, align=center, inner sep=1pt}]
+  % ---- Raspberry Pi
+  \node[box, text width=1.9cm] (rx) at (3.0,0) {rx thread\\COBS + CRC decode};
+  \node[box, text width=3.0cm] (ctl) at (6.4,0) {control thread\\(SCHED\_FIFO, CPU 3)\\estimator, FSA, reference, SMC};
+  \node[box, text width=1.9cm] (stat) at (3.0,-1.55) {status, console\\and udp threads};
+  \node[box, text width=3.0cm] (log) at (6.4,-1.55) {logger thread\\CSV row per tick};
+  \draw[->] (rx) -- node[lbl, above] {mailbox} (ctl);
+  \draw[->] (ctl) -- node[lbl, right] {ring} (log);
+  \draw[<->] (stat.north east) -- node[lbl, above left=-1pt] {rings} (ctl.south west);
+  \begin{scope}[on background layer]
+    \node[grp, fill=green!5, fit=(rx)(ctl)(log)(stat), label={[font=\scriptsize\bfseries, align=center]above:Raspberry Pi 4B: C program, POSIX threads}] (pi) {};
+  \end{scope}
+  \node[box, text width=1.2cm] (gui) at (0.2,-1.55) {web GUI\\(browser)};
+  \draw[<->] (gui) -- node[lbl, above] {UDP} (pi.west |- gui);
+  % ---- STM32
+  \node[box, text width=2.9cm] (imu) at (12.0,0.1) {MPU6050 read (soft I$^2$C),\\gyro bias, complementary filter};
+  \node[box, text width=2.9cm] (safe) at (12.0,-0.95) {safety: arming, watchdog,\\angle limit, IMU check};
+  \node[box, text width=2.9cm] (pwm) at (12.0,-1.95) {TIM2 PWM 50 Hz,\\clamp 1000--1350 $\mu$s};
+  \begin{scope}[on background layer]
+    \node[grp, fill=blue!5, fit=(imu)(safe)(pwm), label={[font=\scriptsize\bfseries]above:STM32F103: bare-metal C, 100 Hz}] (stm) {};
+  \end{scope}
+  % ---- link
+  \draw[<-, thick] (pi.east |- 0,-0.25) -- node[lbl, above] {STATE: $\theta,\dot\theta,\ddot\theta$, pulse, flags} (stm.west |- 0,-0.25);
+  \draw[->, thick] (pi.east |- 0,-1.25) -- node[lbl, above] {COMMAND: pulse, arm, clear} (stm.west |- 0,-1.25);
+  \node[lbl] at ($(pi.east)!0.5!(stm.west) + (0,-1.75)$) {UART 115200 baud,\\100 packets/s each way};
+  % ---- plant
+  \node[box, fill=orange!8, text width=1.8cm] (sens) at (15.55,0.1) {MPU6050\\on the arm};
+  \node[box, fill=orange!8, text width=1.8cm] (esc) at (15.55,-1.95) {ESC, BLDC motor,\\propeller};
+  \node[box, fill=orange!8, text width=1.8cm] (arm) at (15.55,-0.95) {arm on pivot};
+  \draw[->] (sens) -- (imu);
+  \draw[->] (pwm) -- (esc);
+  \draw[->] (esc) -- node[lbl, right] {thrust} (arm);
+  \draw[->] (arm) -- node[lbl, right] {motion} (sens);
+\end{tikzpicture}
+\caption{Hardware and software architecture. The STM32 owns sensing, timing and safety; the Raspberry Pi computes the sliding mode control law in a multi-threaded C program and returns the ESC pulse.}
+\label{fig:arch}
+\end{figure*}
+
+\section{Experimentation}\label{sec:exp}
+\subsection{Hardware components}
+Table~\ref{tab:hw} lists the components. The arm, pivot stand and motor mount are those of the previous rig; the potentiometer was replaced by an inertial measurement unit (IMU) mounted on the arm.
+
+\begin{table}[t]
+\caption{Hardware components}
+\label{tab:hw}
+\centering
+\small
+\begin{tabular}{@{}p{0.33\columnwidth}p{0.6\columnwidth}@{}}
+\toprule
+Component & Role \\
+\midrule
+Raspberry Pi 4 Model B & control law, supervision, logging, web GUI \\
+STM32F103C8 (Blue Pill) & sensor and actuator interface, 100 Hz timing, safety cut-offs~\cite{rm0008} \\
+MPU6050 IMU~\cite{mpu6050} & 3-axis gyroscope and accelerometer on the arm; software I$^2$C \\
+Brushless motor, propeller and ESC & thrust actuator; 50 Hz servo PWM, 1080--\SI{1350}{\micro\second} \\
+Bench power supply with E-stop switch & motor power; the switch cuts the ESC supply \\
+Wooden arm on pivot stand & mechanical plant with rest stop at about $40^\circ$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Setup and software architecture}
+Fig.~\ref{fig:arch} shows the setup. The STM32 runs bare-metal C firmware on a \SI{100}{\hertz} timer. Each tick it reads the MPU6050, removes the gyroscope bias measured at power-up (500 samples), and fuses gyroscope and accelerometer in a complementary filter; while the motor runs, the vibrating accelerometer is ignored and the angle is propagated from the gyroscope, which is the gyroscope-only case of Section~\ref{sec:obs}. It also computes a low-pass filtered angular acceleration, checks the safety conditions of Section~\ref{sec:control}, and applies the last commanded pulse on timer TIM2. It then sends a STATE packet (angle, rate, acceleration, applied pulse, status flags, timestamp) to the Pi over UART at \SI{115200}{baud}. Packets are framed with consistent overhead byte stuffing~\cite{cheshire1999} and protected by a CRC.
+
+The Pi program is written in C (GNU11) with POSIX threads, as required by the course. Seven threads share data only through fixed-size ring buffers and a single-slot mailbox, so no controller state is shared between threads. \emph{rx} reads the UART, checks the frames and posts the newest STATE packet; \emph{control} runs one tick per STATE packet (estimator, FSA, reference, SMC, COMMAND packet) with \texttt{SCHED\_FIFO} priority, pinned to CPU core 3 with locked memory; \emph{logger} writes a CSV row per tick from a ring buffer, so file I/O never delays the control tick; \emph{status}, \emph{console} and \emph{udp} handle telemetry, typed commands and the web GUI; and \emph{sim} is the optional plant emulator of Section~\ref{sec:results}.
+Because the loop is triggered by the STM32's packets, the STM32 sets the sampling instant and Linux scheduling jitter can delay a tick but cannot accumulate. Gains, setpoints and model parameters can be changed live from the console or from a browser GUI.
+
+\subsection{Real-time performance}
+Table~\ref{tab:timing} summarizes the timing of the C program in three closed-loop runs on the rig (18\,610 control ticks). The sample period is set by the STM32 and is \SI{10.0}{\milli\second} for 99.4\% of the ticks. In 0.6\% of the ticks one or more STATE packets were missed and the loop used the newest packet, which the controller handles by using the measured interval. The round-trip time, from sending a COMMAND to receiving the STATE packet that acknowledges it, is two sample periods with very little spread, so the controller sees a constant delay of about \SI{20}{\milli\second}.
+
+\begin{table}[t]
+\caption{Timing of the C control program on the rig (3 runs, 14 Dec.)}
+\label{tab:timing}
+\centering
+\begin{tabular}{@{}lr@{}}
+\toprule
+Quantity & Value \\
+\midrule
+control ticks logged & 18\,610 \\
+median sample period & \SI{10.003}{\milli\second} \\
+ticks with period within $10\pm0.5$~ms & 99.39\% \\
+ticks after missed packets (period $>$ 15 ms) & 114 (0.61\%) \\
+round trip, median / 1st / 99th percentile & 20.04 / 19.86 / \SI{20.22}{\milli\second} \\
+round trip, maximum & \SI{49.9}{\milli\second} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Closed-loop response}
+\emph{Tuning.} The first closed-loop runs used a fast surface ($\lambda = 20$, $k = 500$, saturation with $\phi\approx45$, $k_i=1$, $x_{3,\min}=0.05$). The arm was held, but above the horizontal it fell into a \SI{1}{\hertz} limit cycle of about $\pm 10^\circ$ with the ESC switching between its floor and \SI{1250}{\micro\second} (Fig.~\ref{fig:push}a), and at the horizontal it settled \SI{2.9}{\degree} below the setpoint. The cycle was traced to a surface bandwidth that was too high for the motor lag and the \SI{20}{\milli\second} loop delay, and the offset to the biased model acceleration with too little integral action. The gains were then lowered and the practical additions of Section~\ref{sec:control} were introduced one at a time, each tested on the rig, ending with the set of Table~\ref{tab:gains}. Table~\ref{tab:hold} compares the hold accuracy before and after tuning.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.875\textwidth]{fig_exp_push.png}% shown at its drawn size (6.25 in)
+\caption{Measured response on the rig in 11-s windows (top: angle and filtered setpoint; bottom: ESC pulse). (a) Initial gains at $110^\circ$: a small disturbance starts a sustained \SI{1}{\hertz} limit cycle with bang-bang ESC command. (b) Tuned gains, Python prototype of the control loop, $110^\circ$: a hand push of $-12.9^\circ$ is rejected in one swing with a $+4.2^\circ$ rebound. (c) Tuned gains, C program, $90^\circ$: a push of $+17.1^\circ$ is rejected without overshoot.}
+\label{fig:push}
+\end{figure*}
+
+\begin{table}[t]
+\caption{Measured hold accuracy (error $e=\theta-r$)}
+\label{tab:hold}
+\centering
+\small
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Run, setpoint & mean $e$ & RMS $e$ & max $|e|$ & ESC s.d. \\
+ & (deg) & (deg) & (deg) & ($\mu$s) \\
+\midrule
+initial gains, $110^\circ$ & 0.87 & 6.37 & 14.28 & 75.8 \\
+initial gains, $90^\circ$ & $-2.92$ & 3.13 & 4.31 & 7.7 \\
+tuned, Python, $110^\circ$ & $-0.18$ & 0.21 & 0.39 & 3.6 \\
+tuned, C, $90^\circ$ (run 1) & 0.08 & 0.18 & 0.54 & 0.9 \\
+tuned, C, $90^\circ$ (run 2) & 0.45 & 0.70 & 2.07 & 10.3 \\
+tuned, C, $90^\circ$ (run 3) & 0.17 & 0.99 & 1.61 & 9.1 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\emph{Disturbance rejection.} With the tuned gains, hand pushes are rejected in a single swing and the ESC command stays smooth (Fig.~\ref{fig:push}b,c). The error clamp $e_{\max}$ was decisive here: because the propeller cannot pull the arm down, a downward push used to produce a full-thrust burst and an upward overshoot; with the clamp the arm returns slowly enough for gravity to brake it, and the rebound dropped to a few degrees. After a push the arm sometimes stops 2--\SI{4}{\degree} from the setpoint for one or two seconds and then creeps back (Fig.~\ref{fig:push}b): the pivot has static friction, and the integral term needs time to build up the extra command.
+
+\emph{Lift-off and hold with the C program.} Fig.~\ref{fig:lift} shows a run of the C program from the rest stop to the horizontal. The filtered reference starts at the measured angle, the arm follows the ramp, reaches $\pm2^\circ$ of the setpoint after \SI{8.9}{\second} with a peak overshoot of \SI{1.6}{\degree}, and then holds with an RMS error of \SI{1.0}{\degree}. During the hold the ESC pulse drifts slowly between 1186 and \SI{1217}{\micro\second} while the angle hardly changes: the integral term compensates the slowly varying thrust of the motor and ESC and the pivot friction. Across the three C runs the hold error was 0.18--\SI{0.99}{\degree} RMS (Table~\ref{tab:hold}), similar to the Python prototype, which confirms that the C port reproduces the controller.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\columnwidth]{fig_exp_liftoff_c.png}
+\caption{C program on the rig: lift-off from the rest stop and hold at the horizontal. (a) Angle and filtered setpoint. (b) ESC pulse.}
+\label{fig:lift}
+\end{figure}
+
+\emph{Sliding variable on the rig.} Fig.~\ref{fig:exp_s} shows the sliding variable $s$ computed and logged by the C program, with the boundary layer $\phi=\SI{18}{\radian\per\second\squared}$ of Table~\ref{tab:gains}. In the push of Fig.~\ref{fig:push}c, $s$ leaves the layer while the hand accelerates the arm (peak \SI{32.6}{\radian\per\second\squared}) and is back inside after \SI{0.24}{\second}, while the arm is still $17^\circ$ above the setpoint: the error clamp $e_{\max}$ keeps the $\lambda^2e$ term of $s$ small, so the arm returns along the surface and the error is within $2^\circ$ after \SI{1.75}{\second}. The other two pushes of the same run ($-21^\circ$ and $+29^\circ$) left the layer for 0.31 and \SI{0.27}{\second}. During lift-off the prefiltered reference starts at the measured angle, so $s$ never left the layer ($|s|\le\SI{8.7}{\radian\per\second\squared}$). Inside the layer the control is continuous and $s$ does not go to zero: during the hold it stays near \SI{3}{\radian\per\second\squared}, where $k\tanh(s/\phi)$ balances the model error. This offset is carried mostly by the integral part of $s$, so the angle error itself stays small (Table~\ref{tab:hold}).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\columnwidth]{fig_exp_sliding.png}
+\caption{Sliding variable $s$ logged by the C program on the rig ($\lambda=10$, $\tanh$ boundary layer $\phi=\SI{18}{\radian\per\second\squared}$, shaded). (a) Angle error and (b) $s$ for the push of Fig.~\ref{fig:push}c at $90^\circ$, from the moment $s$ leaves the layer. (c) $s$ during the lift-off and hold of Fig.~\ref{fig:lift}.}
+\label{fig:exp_s}
+\end{figure}
+
+\subsection{Discussion}
+The experiments show the limits of the model as much as of the controller. The actuator is one-sided: at the ESC floor the motor still produces thrust and spins down slowly, so the arm can be decelerated downward only by gravity. The ESC-to-thrust map drifted from run to run (the hover pulse at $110^\circ$ was 1177--\SI{1186}{\micro\second} in four runs of the same evening), and the pivot has static friction that the viscous model ignores. The nominal and rig parameter sets differ by a factor of ten in $J$, yet the loop closed with both (the first rig runs used the nominal set), because the switching term, the integral action and the measured acceleration absorb much of the mismatch. The angle estimate relies on the gyroscope alone while the motor runs, which is not fully observable (Section~\ref{sec:obs}), so it can drift during long runs; an absolute angle sensor at the pivot (encoder or potentiometer) as a second measurement would make the states observable for any rotor speed $q>0$.
+
+% ===========================================================================
+\section{Conclusion}\label{sec:concl}
+A nonlinear model of a 1-DOF helicopter was derived, implemented in Simulink and used to show that equilibria above the horizontal are open-loop unstable. An input-output linearizing sliding mode controller on a third-order sliding surface was designed with the Simulink sliding mode block and held every setpoint between $45^\circ$ and $135^\circ$ in simulation without overshoot. The supervisory logic was defined as a five-state automaton and simulated through all of its transitions. On the hardware, the STM32 handles sensing, timing and safety while the Raspberry Pi runs the controller in a multi-threaded C program with a constant \SI{20}{\milli\second} loop delay. After tuning and a few practical additions (smooth boundary layer, integral action, measured acceleration, error clamp and reference governor), the rig holds its setpoint within 0.2--\SI{1}{\degree} RMS and rejects hand pushes in a single swing. Future work includes a pivot encoder, identification of the thrust map in flight, and a higher-order (super-twisting) sliding mode controller~\cite{levant1993} to reduce the remaining command activity.
+
+% ===========================================================================
+\begin{thebibliography}{00}
+\bibitem{utkin1977} V. I. Utkin, ``Variable structure systems with sliding modes,'' \textit{IEEE Trans. Autom. Control}, vol. 22, no. 2, pp. 212--222, Apr. 1977.
+\bibitem{slotine1983} J.-J. E. Slotine and S. S. Sastry, ``Tracking control of non-linear systems using sliding surfaces, with application to robot manipulators,'' \textit{Int. J. Control}, vol. 38, no. 2, pp. 465--492, 1983.
+\bibitem{slotine1991} J.-J. E. Slotine and W. Li, \textit{Applied Nonlinear Control}. Englewood Cliffs, NJ, USA: Prentice Hall, 1991.
+\bibitem{hermann1977} R. Hermann and A. J. Krener, ``Nonlinear controllability and observability,'' \textit{IEEE Trans. Autom. Control}, vol. 22, no. 5, pp. 728--740, 1977.
+\bibitem{edwards1998} C. Edwards and S. K. Spurgeon, \textit{Sliding Mode Control: Theory and Applications}. London, U.K.: Taylor \& Francis, 1998.
+\bibitem{levant1993} A. Levant, ``Sliding order and sliding accuracy in sliding mode control,'' \textit{Int. J. Control}, vol. 58, no. 6, pp. 1247--1263, 1993.
+\bibitem{mw_smc} The MathWorks, Inc., ``Sliding Mode Controller (Reaching Law),'' Simulink Control Design documentation. [Online]. Available: \url{https://www.mathworks.com/help/slcontrol/ug/slidingmodecontrollerreachinglaw.html}
+\bibitem{cheshire1999} S. Cheshire and M. Baker, ``Consistent overhead byte stuffing,'' \textit{IEEE/ACM Trans. Netw.}, vol. 7, no. 2, pp. 159--169, Apr. 1999.
+\bibitem{rm0008} STMicroelectronics, \textit{RM0008 Reference Manual: STM32F10xxx Advanced Arm-Based 32-Bit MCUs}.
+\bibitem{mpu6050} InvenSense, \textit{MPU-6000 and MPU-6050 Product Specification}, Rev. 3.4, 2013.
+\end{thebibliography}
+
+\end{document}

@@ -29,7 +29,7 @@ def cmd_gui(a, cfg):
 
 def cmd_run(a, cfg):
     from .plant import SerialPlant, SimPlant
-    from .runtime import ARMED, FAULT, ControlLoop
+    from .runtime import ARMED, ARMING, FAULT, ControlLoop
     if a.sim and a.fast:
         cfg["sim"]["realtime"] = False
     plant = SimPlant(cfg) if a.sim else SerialPlant(cfg["link"]["port"], cfg["link"]["baud"])
@@ -37,9 +37,13 @@ def cmd_run(a, cfg):
     loop.handle({"cmd": "select", "name": a.ctrl})
     loop.handle({"cmd": "ref", "deg": a.deg, "mode": a.mode, "amp_deg": a.amp, "period_s": a.period})
     try:
-        while not loop.sensors.bias_ready:       # gyro bias, rig still
+        # wait for the gyro bias (rig still) and the first angle: with imu_processing
+        # external_angle the bias is ready at once, but arm needs a STATE packet first
+        while not loop.sensors.bias_ready or loop.est.theta is None:
             loop.step()
         loop.handle({"cmd": "arm"})
+        if loop.state != ARMING:
+            raise SystemExit(loop.messages[-1] if loop.messages else "arm refused")
         while loop.state != ARMED:
             loop.step()
             if loop.state == FAULT:

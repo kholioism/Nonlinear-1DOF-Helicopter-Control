@@ -1,6 +1,47 @@
+# run logs (pi/logs, written by both the Python and the C controller)
 logs/
-__pycache__/
-.pio/
+
+# local rig settings saved from the GUI or the C console
 pi/config/local*.yaml
+
+# Python
+__pycache__/
+*.py[cod]
 .pytest_cache/
+.venv/
+venv/
+
+# C build output
 pi_c/build/
+
+# firmware build output (PlatformIO, STM32CubeIDE)
+.pio/
+firmware/Debug/
+firmware/Release/
+
+# MATLAB / Simulink caches
+*.asv
+*.autosave
+*.slxc
+*.mexa64
+*.mexw64
+*.mexmaci64
+slprj/
+*.slx.r20*
+*.bak
+
+# LaTeX build files
+report/*.aux
+report/*.log
+report/*.out
+report/*.synctex.gz
+report/*.fls
+report/*.fdb_latexmk
+report/*.bbl
+report/*.blg
+
+# editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

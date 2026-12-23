@@ -1,0 +1,45 @@
+# Configuration of the final rig experiments in the report (C program, 14 Dec 2026).
+# Load it on top of default.yaml:
+#   sudo pi_c/build/heli_ctl -c pi/config/rig.yaml
+#   cd pi && sudo python -m heli gui --core c -c config/rig.yaml
+# The thrust map drifts from run to run, so re-check model.Fmax and the gains
+# on your own rig before relying on them.
+
+model:              # rig parameter set used from 13 Dec on
+  L: 0.3
+  J: 0.00747119
+  Mg: 0.277407
+  b: 0.006
+  Fmax: 4
+  tau_m: 0.16
+
+esc:
+  us_off: 1000
+  us_min: 1080
+  us_max: 1350      # equals PWM_MAX_US in firmware/src/main.c
+
+limits:
+  theta_min_deg: 30
+  theta_max_deg: 135
+  u_max: 1
+
+reference:
+  bandwidth_rad_s: 4          # 0.7 for the slow lift-off runs
+  liftoff_bandwidth_rad_s: 2
+  exact_sine: true
+  max_lead_deg: 10
+  default_deg: 70
+
+controller: smc
+
+controllers:
+  smc:              # Table "Sliding mode gains used on the rig" in the report
+    lam: 10
+    k: 250
+    switch: tanh
+    phi: 18
+    ki: 67
+    x3_min: 0.25
+    acc_meas: 0.65
+    u_lpf_hz: 10
+    e_max_deg: 5

@@ -16,7 +16,7 @@
 #define SF_IMU_OK      (1u << 2)
 #define SF_ANGLE_LIMIT (1u << 3)
 #define SF_ARMING      (1u << 4)
-#define SF_KEY_STOP    (1u << 5)   /* '*' pressed on the keypad: motor stopped, latched */
+/* bit 5 unused (was the keypad stop) */
 #define SF_GYRO_ONLY   (1u << 6)   /* motor-aware fusion is running on the gyro alone */
 // COMMAND flags
 #define CF_ARM         (1u << 0)
@@ -29,7 +29,7 @@ typedef struct {
   uint32_t t_us;
   // Field use in firmware/src/main.c (all calibration and filtering done on the STM32).
   // Angles: 0 = arm hanging straight down, 9000 = horizontal (0.01 deg units).
-  uint16_t pot_raw;     // keypad setpoint request in 0.01 deg (key 1 = 9000, key 2 = 7000), 0 = none
+  uint16_t pot_raw;     // unused by main.c (sent as 0); only the Pi's legacy imu_processing: pi mode reads a pot here
   int16_t  gyro[3];     // [0] theta_dot 0.01 deg/s (filtered), [1] fusion trust 0..1000, [2] accel clip count
   int16_t  accel[3];    // [0] theta 0.01 deg (fused), [1] accelerometer-only theta 0.01 deg,
                         // [2] theta_ddot 0.1 deg/s^2

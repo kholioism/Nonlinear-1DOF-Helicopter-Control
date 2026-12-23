@@ -45,7 +45,6 @@ class ControlLoop:
         self.state = DISARMED
         self.fault_msg = ""
         self.clear_fault_pending = False
-        self._keypad_raw = 0
         self.seq = 0
         self.sent_at = {}
         self.last_t_us = None
@@ -253,12 +252,6 @@ class ControlLoop:
                 self.fault("STM32 watchdog tripped (commands stopped arriving)")
         if pkt.flags & P.SF_ANGLE_LIMIT and self.state != FAULT and not self.clear_fault_pending:
             self.fault("STM32 angle limit / IMU fault (motor cut on the STM32)")
-        if pkt.flags & P.SF_KEY_STOP and self.state != FAULT and not self.clear_fault_pending:
-            self.fault("stopped from keypad * (press Reset to clear)")
-        if self.sensors.mode == "external_angle" and pkt.pot_raw and pkt.pot_raw != self._keypad_raw:
-            self.refgen.set(pkt.pot_raw / 100.0)   # keypad 1 / 2 on the rig sets the setpoint
-            self._msg(f"keypad setpoint {pkt.pot_raw / 100:.0f} deg")
-        self._keypad_raw = pkt.pot_raw
         if self.state == ARMING and armed_hw:
             self.state = ARMED
             self._msg("ESC armed")
@@ -277,7 +270,7 @@ class ControlLoop:
 
         # ---- control
         if self.state == RUNNING:
-            self.ref = self.refgen.update(dt)
+            self.ref = self.refgen.update(dt, self.est.theta)
             x = ControllerInput(self.est.theta, self.est.omega, self.est.x3, self.u, self.est.alpha)
             u, self.diag = self.ctrl.update(x, self.ref, dt)
             self.u = min(u, lim["u_max"])
@@ -289,7 +282,7 @@ class ControlLoop:
             self.u, self.diag = 0.0, {}
             us = self.cfg["esc"]["us_off"]
         self._send(us)
-        if pkt.flags & (P.SF_WATCHDOG | P.SF_ANGLE_LIMIT | P.SF_KEY_STOP) == 0:
+        if pkt.flags & (P.SF_WATCHDOG | P.SF_ANGLE_LIMIT) == 0:
             self.clear_fault_pending = False
         self.compute_ms = (time.perf_counter() - t0) * 1e3
 
@@ -323,7 +316,8 @@ class ControlLoop:
                 "r": math.degrees(self.ref.r), "rd": math.degrees(self.ref.rd), "u": self.u,
                 "esc_us": pkt.esc_us, "s": self.diag.get("s", float("nan")),
                 "u_eq": self.diag.get("u_eq", float("nan")), "u_sw": self.diag.get("u_sw", float("nan")),
-                "dt_ms": dt * 1e3, "rtt_ms": self.rtt_ms, "flags": pkt.flags}
+                "dt_ms": dt * 1e3, "rtt_ms": self.rtt_ms, "flags": pkt.flags,
+                "alpha": math.degrees(self.est.alpha)}
 
     def status(self) -> dict:
         h = self.dt_hist or [0.005]

@@ -7,7 +7,7 @@ import os
 import time
 
 COLUMNS = ["t", "seq", "state", "ctrl", "theta_pot", "theta_acc", "theta_abs", "theta", "omega", "x3", "r", "rd",
-           "u", "esc_us", "s", "u_eq", "u_sw", "dt_ms", "rtt_ms", "flags"]
+           "u", "esc_us", "s", "u_eq", "u_sw", "dt_ms", "rtt_ms", "flags", "alpha"]
 
 
 class RunLogger:

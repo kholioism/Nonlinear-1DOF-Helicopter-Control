@@ -3,6 +3,7 @@
 A controller is a class with:
   NAME    - registry key
   PARAMS  - {name: (default, min, max, step, help)}  -> GUI builds tuning fields from this
+            a choice: (default_str, (option, ...), None, None, help)  -> GUI drop-down
   update(x, ref, dt) -> (u, diag)   ref: Reference (r and its first three derivatives)   u in [0, 1] normalised motor-speed command
                                    diag: dict of extra signals to log / plot (e.g. 's')
   reset()  - called every time the controller is (re)started
@@ -50,6 +51,9 @@ class Controller:
             d, lo, hi, _step, _h = self.PARAMS[k]
             if isinstance(d, bool):
                 self.g[k] = bool(v)
+            elif isinstance(d, str):
+                if str(v) in lo:
+                    self.g[k] = str(v)
             else:
                 self.g[k] = min(hi, max(lo, float(v)))
         return dict(self.g)
@@ -65,5 +69,10 @@ class Controller:
 
     @classmethod
     def schema(cls) -> dict:
-        return {k: {"default": v[0], "min": v[1], "max": v[2], "step": v[3], "help": v[4]}
-                for k, v in cls.PARAMS.items()}
+        out = {}
+        for k, v in cls.PARAMS.items():
+            if isinstance(v[0], str):
+                out[k] = {"default": v[0], "options": list(v[1]), "help": v[4]}
+            else:
+                out[k] = {"default": v[0], "min": v[1], "max": v[2], "step": v[3], "help": v[4]}
+        return out

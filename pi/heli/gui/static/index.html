@@ -102,7 +102,7 @@
       <div class="row"><label>profile</label><select id="r_mode"><option>const</option><option>square</option><option>sine</option></select><span></span></div>
       <div class="row"><label>amplitude °</label><input id="r_amp" type="number" step="0.5" value="5"><span></span></div>
       <div class="row"><label>period s</label><input id="r_per" type="number" step="0.5" value="8"><span></span></div>
-      <div class="row"><label>prefilter ω</label><input id="r_bw" type="number" step="0.1" value="2"><span class="stat">rad/s</span></div>
+      <div class="row"><label>prefilter ω</label><input id="r_bw" type="number" step="0.1" value="3"><span class="stat">rad/s</span></div>
       <button id="b_ref">Apply reference</button>
     </section>
 
@@ -256,7 +256,9 @@ function setStatus(s) {
   if (gainsBuiltFor !== s.ctrl) buildGains(s.ctrl);
   $("sens").innerHTML = [
     ["angle source", s.angle_source],
-    ...(s.angle_source === "accel" ? [["accel angle", s.theta_acc == null ? "–" : s.theta_acc.toFixed(2) + "°"], ["accel zero", s.accel_zero + "°"]] : [["pot raw", s.pot_raw], ["pot zero", s.pot_zero]]), ["gyro bias", s.bias_ready ? s.gyro_bias?.toFixed(1) + " LSB" : "calibrating…"],
+    ["control core", s.core || "Python"],
+    ...(s.angle_source === "external_angle" ? [["angle, gyro bias", "computed on the STM32"]] :
+      [...(s.angle_source === "accel" ? [["accel angle", s.theta_acc == null ? "–" : s.theta_acc.toFixed(2) + "°"], ["accel zero", s.accel_zero + "°"]] : [["pot raw", s.pot_raw], ["pot zero", s.pot_zero]]), ["gyro bias", s.bias_ready ? s.gyro_bias?.toFixed(1) + " LSB" : "calibrating…"]]),
     ["IMU", s.imu_ok ? "ok" : "NOT detected"], ["compute", s.compute_ms?.toFixed(3) + " ms"],
     ["model", Object.entries(s.model).map(([k, v]) => `${k}=${v}`).join(" ")]
   ].map(([k, v]) => `<span>${k}</span><span>${v}</span>`).join("");
@@ -279,6 +281,8 @@ function buildGains(name) {
     const row = document.createElement("div");
     if (typeof sc.default === "boolean") {
       row.innerHTML = `<div class="row"><label>${k}</label><input type="checkbox" data-k="${k}" ${v ? "checked" : ""}><span></span></div>`;
+    } else if (sc.options) {
+      row.innerHTML = `<div class="row"><label>${k}</label><select data-k="${k}">${sc.options.map(o => `<option${o === v ? " selected" : ""}>${o}</option>`).join("")}</select><span></span></div><div class="help">${esc(sc.help)}</div>`;
     } else {
       row.innerHTML = `<div class="row"><label>${k}</label><input type="range" min="${sc.min}" max="${sc.max}" step="${sc.step}" value="${v}" data-r="${k}">
         <input type="number" min="${sc.min}" max="${sc.max}" step="${sc.step}" value="${v}" data-k="${k}"></div><div class="help">${esc(sc.help)}</div>`;
@@ -293,7 +297,9 @@ function buildGains(name) {
 }
 function sendGains() {
   const params = {};
-  $("gains").querySelectorAll("input[data-k]").forEach(i => { params[i.dataset.k] = i.type === "checkbox" ? i.checked : +i.value; });
+  $("gains").querySelectorAll("[data-k]").forEach(i => {
+    params[i.dataset.k] = i.type === "checkbox" ? i.checked : i.tagName === "SELECT" ? i.value : +i.value;
+  });
   post({cmd: "set_params", name: gainsBuiltFor, params});
 }
 

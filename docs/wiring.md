@@ -14,12 +14,8 @@ The STM32 does all sensing, filtering and safety; the Pi only computes the SMC.
                                  GND ─────────────────────────────  MPU6050 GND, AD0
                                  PB12 SCL ────────────────────────► MPU6050 SCL   (software I2C)
                                  PB13 SDA ◄──────────────────────►  MPU6050 SDA
-                                 PA0 TIM2_CH1 ────────────────────► ESC signal (50 Hz, 1000–1250 µs)
+                                 PA0 TIM2_CH1 ────────────────────► ESC signal (50 Hz, 1000–1350 µs)
                                  GND ─────────────────────────────  ESC signal GND
-                                 PB15 PA8 PA7 PA6 ────────────────► keypad rows R1..R4
-                                 PA5  PA4 PA3 PA2 ◄──────────────── keypad columns C1..C4
-                                 PB5 RS, PB6 RW, PB7 EN ──────────► 16x2 LCD (optional, LCD_ENABLE)
-                                 PB8..PB11 ───────────────────────► LCD D4..D7
                                  PB2 ─────────────────────────────► "armed" indicator LED
                                  PC13 = on-board status LED
                                  SWD  = ST-Link (flashing)
@@ -38,20 +34,13 @@ The STM32 does all sensing, filtering and safety; the Pi only computes the SMC.
 | Pi pin 10 (GPIO15 RXD) | Blue Pill PA9 (TX) | UART STM32 → Pi |
 | Blue Pill 3V3 / GND | MPU6050 VCC / GND (AD0 to GND → address 0x68) | IMU power |
 | Blue Pill PB12 / PB13 | MPU6050 SCL / SDA | software I²C (open drain) |
-| Blue Pill PA0 | ESC signal | TIM2 PWM, 50 Hz, 1000 µs idle, 1250 µs ceiling |
-| Blue Pill PB15, PA8, PA7, PA6 | keypad R1, R2, R3, R4 | rows (open drain) |
-| Blue Pill PA5, PA4, PA3, PA2 | keypad C1, C2, C3, C4 | columns (pull-up) |
-| Blue Pill PB5..PB11 | LCD RS, RW, EN, D4..D7 | optional, `LCD_ENABLE 1` |
+| Blue Pill PA0 | ESC signal | TIM2 PWM, 50 Hz, 1000 µs idle, 1350 µs ceiling |
 | Blue Pill PB2 | LED + resistor to GND | on while armed |
 | PSU → E-stop → ESC power | ESC → motor (3 phase wires) | motor power |
 
-## Keypad
+## Stopping the motor
 
-| Key | Action |
-|---|---|
-| 1 | request 90° (horizontal). The Pi takes it as the setpoint. |
-| 2 | request 70°. |
-| * | stop: motor to idle at once, latched on the STM32 until you press **Reset** in the Pi GUI. |
+There is no keypad or LCD. The motor stops when you press **Disarm** (or Space) in the GUI, type `disarm` in the C controller's console, or Ctrl-C it, when the Pi stops sending commands (the STM32 watchdog cuts it after 100 ms), when the angle leaves 20–160°, or with the E-stop switch in the ESC power line.
 
 ## Before power-up
 
